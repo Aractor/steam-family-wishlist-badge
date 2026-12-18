@@ -1,6 +1,6 @@
 # Family Wishlist Badge for Millennium 0.1.2
 
-Shows **In Steam Family Library** beside games shared by family members on the Steam desktop client's **Store → Wishlist**. It does not mark your own copies, excluded titles or unknown ownership. A badge doesn't guarantee a free copy is available right now.
+Shows the Steam Family View icon beside games shared by family members on the Steam desktop client's **Store → Wishlist**. It does not mark your own copies, excluded titles or unknown ownership. The icon is labeled **In Steam Family Library** for assistive technology. A badge doesn't guarantee a free copy is available right now.
 
 ## Install on your Windows seat
 

@@ -36,7 +36,9 @@ const ctx = {window:win,document,NodeFilter:{SHOW_TEXT:4},location:{origin,pathn
 vm.runInNewContext(read('webkit.js'), ctx);
 for(let i=0;i<15&&!badge;i++) await new Promise(r=>setTimeout(r,50));
 assert.equal(calls,2);
-assert.equal(badge?.textContent,'In Steam Family Library');
+assert.equal(badge?.getAttribute('aria-label'),'In Steam Family Library');
+assert.equal(badge?.getAttribute('role'),'img');
+assert.match(badge?.style.background,/^url\("data:image\/png;base64,iVBOR/);
 assert.equal(badge?.getAttribute('data-fwb-app'),'101');
 assert.equal(badge?.parentElement,row);
 assert.equal(badge?.style.position,'absolute');
@@ -60,5 +62,7 @@ const isolated = {...ctx, window:{addEventListener(){},setTimeout,setInterval(){
 vm.runInNewContext(read('webkit.js'), isolated);
 for(let i=0;i<15&&!badge;i++) await new Promise(r=>setTimeout(r,50));
 assert.equal(calls,3);
-assert.equal(badge?.textContent,'In Steam Family Library');
+assert.equal(badge?.getAttribute('aria-label'),'In Steam Family Library');
+assert.equal(badge?.getAttribute('role'),'img');
+assert.match(badge?.style.background,/^url\("data:image\/png;base64,iVBOR/);
 console.log('PASS: isolated WebKit without Steam globals reads same-origin bootstrap and renders badge.');

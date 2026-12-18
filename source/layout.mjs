@@ -47,7 +47,20 @@ try {
   const title=await page.locator('#game-101 .title').boundingBox();
   assert(title.width < 146,'Reproduces the narrow Steam title link');
   assert(mark.x>=cover.x+cover.width,'Badge stays to the right of the artwork');
-  assert.equal(await badge.textContent(),width===425?'Family Library':'In Steam Family Library');
+  assert.equal(await badge.textContent(),'');
+  assert.equal(await badge.getAttribute('aria-label'),'In Steam Family Library');
+  assert.equal(await badge.getAttribute('role'),'img');
+  assert.equal(mark.width,19);
+  assert.equal(mark.height,14);
+  const icon = await badge.evaluate(async el=>{
+    const src = /url\("([^"]+)"\)/.exec(getComputedStyle(el).backgroundImage)?.[1];
+    const image = new Image();
+    image.src = src;
+    await image.decode();
+    return [src, image.naturalWidth, image.naturalHeight];
+  });
+  const expected = (await readFile(new URL('familyview.png.base64', import.meta.url),'utf8')).trim();
+  assert.deepEqual(icon,['data:image/png;base64,'+expected,27,20]);
   const boxes=await page.locator('#game-101').evaluate(el=>{
     const box=r=>({x:r.x,y:r.y,width:r.width,height:r.height});
     const result=[...el.querySelectorAll('.cover,.title,.price,button,.tags a')].map(n=>box(n.getBoundingClientRect()));
@@ -65,6 +78,7 @@ try {
   }
   assert.equal(await page.locator('#game-102 [data-fwb-app]').count(),0);
   assert.equal(await badge.evaluate(el=>getComputedStyle(el).pointerEvents),'none');
+  if (width === 1225 && process.env.FWB_SCREENSHOT) await page.locator('body').screenshot({path:process.env.FWB_SCREENSHOT});
   await page.locator('#game-101').evaluate(el=>{
     el.classList.add('blocked');
     // Opening a native control in the gap must evict, not cover, the badge.
@@ -79,5 +93,5 @@ try {
   assert.equal(await page.locator('#game-101 .cover').evaluate(el=>el.style.position),'');
   await page.close();
  }
- console.log('PASS: unchanged Wishlist geometry at 1225, 700 and 425 pixels; full or compact badge despite a short title, no overlap, and dynamic controls and recycled rows verified.');
+ console.log('PASS: unchanged Wishlist geometry at 1225, 700 and 425 pixels; exact icon with accessible label instead of banner, no overlap, and dynamic controls and recycled rows verified.');
 } finally { await browser.close(); }

@@ -160,12 +160,9 @@ function rowId(row         ) {
 // Place the badge in blank space in the details column. It never participates
 // in Steam's grid/flex layout and is skipped rather than covering native UI.
 const positionedRows = new WeakMap                     ();
-const BADGE_HEIGHT = 16, CLEARANCE = 3;
-const BADGE_LABELS = [
-  { width: 146, text: 'In Steam Family Library' },
-  { width: 98, text: 'Family Library' },
-  { width: 50, text: 'Family' },
-];
+const BADGE_WIDTH = 19, BADGE_HEIGHT = 14, CLEARANCE = 3;
+const ICON = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABsAAAAUCAYAAAB8gkaAAAAB8UlEQVR4Ae3AA6AkWZbG8f937o3IzKdyS2Oubdu2bdu2bdu2bWmMnpZKr54yMyLu+Xa3anqmhztr1S9sYxvb2MY2trGN7UfY/lHb52yPtp9h+wttz21jG9vYxja2sY1tbGMb29jGNrLNC/AGwK/y/D0NeDlglxcNAMHztwC+mxfsocA38aIDIHj+3gq4gRfu7YAbeNEAUHn+HsO/rAMeA9zFFdvAmwPHgF8GbuXZAKg8f9fyojnDFS8N/AGwwbN9CPDNXAFA8Pw9mBfNSa74dmCD5/RNwKO4AoDgeb0e8Ea8aN4LeDjwCJ6/V+UKACrP6xIvunuBDWCH5+8MVwAQPK8/B76eF83HA6/FC/aOXAFA8Px9PHA3L9wPAU8C5rxg57gCANnmBfho4Kt4wV4a+Buu+F3gNXhOa+ARwO0AAMEL9tXAt/H8vQfwNzzbRwLJc/oE4HauACB44e7g+buD5/TXwB/wnH6WZwMgeME+Dvgcnr/vB16LZ/sF4DV4Tr8IvCVXACDbPMAjgI8E3hvY4l/2V8CvAhNwBngfoOM57QNfDHyhbAM8EvhW4LX4t3kc8DXAPcDXAzfznAB+XbbfFPgF/mN8N/CjwHcADRiBBK4Dzlfgc/mP897Ak4AbeE4ApQLXc8Ul/n0MHAdejOcF0P4RQ7+ihTM8jbgAAAAASUVORK5CYII=';
+const BADGE_LABEL = 'In Steam Family Library';
 
 function removeBadge(badge             ) {
   const row = badge.parentElement;
@@ -224,32 +221,29 @@ function badgeSlot(row             , artwork         ) {
   if (!sx || !sy) return null;
   const gap = CLEARANCE * sx, height = BADGE_HEIGHT * sy;
   const left = art.right + 10 * sx, right = bounds.right - 10 * sx;
-  if (right - left < 50 * sx) return null;
+  const width = BADGE_WIDTH * sx;
+  if (right - left < width) return null;
   const minY = Math.ceil(art.top + Math.min(28 * sy, art.height * .22));
   const maxY = Math.floor(Math.min(art.bottom - height - 3 * sy, art.top + 85 * sy, bounds.bottom - height - 5 * sy));
   // The first choice is the categories band. Find free horizontal space in that
   // band rather than requiring a gap between two vertically adjacent lines.
-  const preferredY = Math.round(art.top + Math.min(36 * sy, art.height * .27));
+  const preferredY = Math.round(art.top + Math.min(28 * sy, art.height * .22));
   const candidates = Array.from({length: Math.max(0, maxY - minY + 1)}, (_, i) => minY + i)
     .sort((a, b) => Math.abs(a - preferredY) - Math.abs(b - preferredY));
   const occupied = occupiedRects(row).filter(r => r.right > left - gap && r.left < right + gap)
     .sort((a, b) => a.left - b.left);
-  for (const option of BADGE_LABELS) {
-    const width = option.width * sx;
-    for (const y of candidates) {
-      let x = left;
-      for (const rect of occupied) {
-        if (y + height + CLEARANCE * sy <= rect.top || y - CLEARANCE * sy >= rect.bottom) continue;
-        if (x + width + gap <= rect.left) break;
-        if (x - gap < rect.right) x = rect.right + gap;
-      }
-      if (x + width > right) continue;
-      return {
-        left: (x - bounds.left) / sx - row.clientLeft + row.scrollLeft,
-        top: (y - bounds.top) / sy - row.clientTop + row.scrollTop,
-        ...option,
-      };
+  for (const y of candidates) {
+    let x = left;
+    for (const rect of occupied) {
+      if (y + height + CLEARANCE * sy <= rect.top || y - CLEARANCE * sy >= rect.bottom) continue;
+      if (x + width + gap <= rect.left) break;
+      if (x - gap < rect.right) x = rect.right + gap;
     }
+    if (x + width > right) continue;
+    return {
+      left: (x - bounds.left) / sx - row.clientLeft + row.scrollLeft,
+      top: (y - bounds.top) / sy - row.clientTop + row.scrollTop,
+    };
   }
   return null;
 }
@@ -268,21 +262,16 @@ function addBadge(row             , id        ) {
     }
     badge = document.createElement('span');
     badge.setAttribute(MARK, id);
-    badge.setAttribute('role', 'note');
-    badge.setAttribute('aria-label', 'In Steam Family Library');
-    badge.title = 'In Steam Family Library';
+    badge.setAttribute('role', 'img');
+    badge.setAttribute('aria-label', BADGE_LABEL);
     Object.assign(badge.style, {
-      position: 'absolute', zIndex: '1', display: 'block', boxSizing: 'border-box',
-      height: BADGE_HEIGHT + 'px', overflow: 'hidden',
-      textOverflow: 'ellipsis', whiteSpace: 'nowrap', borderRadius: '2px',
-      paddingInline: '5px', color: '#a8d5ef', background: '#20374a',
-      fontFamily: 'inherit', fontSize: '10px', fontWeight: '600', lineHeight: '16px',
-      textTransform: 'uppercase', pointerEvents: 'none', userSelect: 'none',
+      position: 'absolute', zIndex: '1', display: 'block',
+      width: BADGE_WIDTH + 'px', height: BADGE_HEIGHT + 'px',
+      background: 'url("' + ICON + '") center / contain no-repeat',
+      opacity: '0.85', pointerEvents: 'none', userSelect: 'none',
     });
     row.appendChild(badge);
   }
-  if (badge.textContent !== slot.text) badge.textContent = slot.text;
-  badge.style.width = slot.width + 'px';
   badge.style.left = slot.left + 'px';
   badge.style.top = slot.top + 'px';
 }
