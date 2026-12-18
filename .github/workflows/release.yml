@@ -102,7 +102,7 @@ jobs:
             [[ "$git_sha" == "$COMMIT" ]]
           fi
           if ! gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$COMMIT" --draft --title "Family Wishlist Badge $tag" --notes "Includes a folder-style ZIP and unsigned STAR. Use only one format. Tested with simulated Wishlist data; not verified in a signed-in Steam client."
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$COMMIT" --draft --title "Family Wishlist Badge $tag" --notes "Includes a folder-style ZIP and unsigned STAR. Use only one format."
           else
             test "$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = true
           fi
