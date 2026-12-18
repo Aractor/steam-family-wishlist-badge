@@ -40,13 +40,14 @@ jobs:
           fi
           mkdir -p dist
           npm exec --yes --package=@steambrew/starlight@1.1.7 -- starlight pack --release -o "$PWD/dist"
-          mv dist/local.family-wishlist-badge.star "dist/Family-Wishlist-Badge-$version.star"
+          mv dist/local.family-wishlist-badge.star "dist/family-wishlist-badge-$version.star"
           staging="$(mktemp -d)"
           folder="$staging/local.family-wishlist-badge"
-          mkdir -p "$folder/.millennium"
+          mkdir -p "$folder/.millennium" "$folder/docs"
           cp README.md plugin.json "$folder/"
+          cp docs/wishlist.png "$folder/docs/"
           cp -R .millennium/Dist "$folder/.millennium/"
-          archive="$PWD/dist/Family-Wishlist-Badge-$version-Folder.zip"
+          archive="$PWD/dist/family-wishlist-badge-$version.zip"
           (cd "$staging" && zip -qr "$archive" local.family-wishlist-badge)
           unzip -t "$archive"
       - name: Upload test builds
