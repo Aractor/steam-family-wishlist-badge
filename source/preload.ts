@@ -156,8 +156,8 @@ function rowId(row: Element) {
     ?? (/^\d+$/.test(row.getAttribute('data-app-id') || '') ? row.getAttribute('data-app-id') : null);
 }
 
-// Place the badge in blank space in the details column. It never participates
-// in Steam's grid/flex layout and is skipped rather than covering native UI.
+// Absolute-placement fallback for rows without the standard purchase strip.
+// The fallback is skipped rather than covering native UI.
 const positionedRows = new WeakMap<HTMLElement, string>();
 const BADGE_WIDTH = 19, BADGE_HEIGHT = 14, CLEARANCE = 3;
 const ICON = '__FWB_FAMILY_ICON__';
@@ -247,28 +247,81 @@ function badgeSlot(row: HTMLElement, artwork: Element) {
   return null;
 }
 
+// Steam's Wishlist purchase strip has distinct price and action children.
+// Use the action wrapper rather than English text so localized and In Cart
+// controls work. Do not insert a flex item into unknown layouts.
+const CART_CONTROL = 'button,[role="button"],a[href*="/cart/"]';
+function cartAction(row: HTMLElement) {
+  const wrapper = row.querySelector<HTMLElement>('._6QzykeEsckc- > .E4PXslhR-fI-');
+  const control = wrapper?.querySelector<HTMLElement>(CART_CONTROL);
+  if (!wrapper || !control || !control.getClientRects().length) return null;
+  const style = window.getComputedStyle(wrapper.parentElement!);
+  return /^(inline-)?flex$/.test(style.display) && style.flexDirection === 'row' &&
+    style.flexWrap === 'nowrap' && style.direction === 'ltr' ? wrapper : null;
+}
+
+function standaloneCartSlot(row: HTMLElement) {
+  for (const control of Array.from(row.querySelectorAll<HTMLElement>(CART_CONTROL))) {
+    const name = (control.getAttribute('aria-label') || control.textContent || '').trim();
+    if (!/^(add to cart|in cart|view cart)$/i.test(name) && !control.matches('a[href*="/cart/"]')) continue;
+    const bounds = row.getBoundingClientRect(), cart = control.getBoundingClientRect();
+    if (!cart.width || !cart.height || !row.offsetWidth || !row.offsetHeight) continue;
+    const sx = bounds.width / row.offsetWidth, sy = bounds.height / row.offsetHeight;
+    if (!sx || !sy) continue;
+    const right = cart.left - 4 * sx, x = right - BADGE_WIDTH * sx;
+    const y = cart.top + (cart.height - BADGE_HEIGHT * sy) / 2;
+    const bottom = y + BADGE_HEIGHT * sy;
+    if (x < bounds.left || y < bounds.top || bottom > bounds.bottom) continue;
+    if (occupiedRects(row).some(r => x < r.right && right > r.left && y < r.bottom && bottom > r.top)) continue;
+    return {
+      left: (x - bounds.left) / sx - row.clientLeft + row.scrollLeft,
+      top: (y - bounds.top) / sy - row.clientTop + row.scrollTop,
+    };
+  }
+  return null;
+}
+
+function makeBadge(id: string, inPurchaseStrip: boolean) {
+  const badge = document.createElement('span');
+  badge.setAttribute(MARK, id);
+  badge.setAttribute('role', 'img');
+  badge.setAttribute('aria-label', BADGE_LABEL);
+  Object.assign(badge.style, {
+    display: 'block', width: BADGE_WIDTH + 'px', height: BADGE_HEIGHT + 'px',
+    background: 'url("' + ICON + '") center / contain no-repeat',
+    opacity: '0.85', pointerEvents: 'none', userSelect: 'none',
+  }, inPurchaseStrip ? {
+    flex: '0 0 ' + BADGE_WIDTH + 'px', alignSelf: 'center', marginInline: '4px',
+  } : { position: 'absolute', zIndex: '1' });
+  return badge;
+}
+
 function addBadge(row: HTMLElement, id: string) {
   let badge = row.querySelector<HTMLElement>('[' + MARK + ']');
-  const artwork = artworkFor(row, id);
-  const slot = artwork && badgeSlot(row, artwork);
-  if (!slot) { if (badge) removeBadge(badge); return; }
+  const action = cartAction(row);
+  if (action) {
+    if (badge?.getAttribute(MARK) === id && badge.nextElementSibling === action) return;
+    if (badge) removeBadge(badge);
+    action.before(makeBadge(id, true));
+    return;
+  }
 
-  if (badge && badge.getAttribute(MARK) !== id) { removeBadge(badge); badge = null; }
+  // If Steam has no standard purchase strip, try the space immediately before
+  // the visible Cart button without covering the price. Games without that
+  // space (or without a Cart control) retain the non-overlapping details badge.
+  const artwork = artworkFor(row, id);
+  const slot = standaloneCartSlot(row) ?? (artwork && badgeSlot(row, artwork));
+  if (!slot) { if (badge) removeBadge(badge); return; }
+  if (badge && (badge.parentElement !== row || badge.getAttribute(MARK) !== id)) {
+    removeBadge(badge);
+    badge = null;
+  }
   if (!badge) {
     if (window.getComputedStyle(row).position === 'static') {
       positionedRows.set(row, row.style.position);
       row.style.position = 'relative';
     }
-    badge = document.createElement('span');
-    badge.setAttribute(MARK, id);
-    badge.setAttribute('role', 'img');
-    badge.setAttribute('aria-label', BADGE_LABEL);
-    Object.assign(badge.style, {
-      position: 'absolute', zIndex: '1', display: 'block',
-      width: BADGE_WIDTH + 'px', height: BADGE_HEIGHT + 'px',
-      background: 'url("' + ICON + '") center / contain no-repeat',
-      opacity: '0.85', pointerEvents: 'none', userSelect: 'none',
-    });
+    badge = makeBadge(id, false);
     row.appendChild(badge);
   }
   badge.style.left = slot.left + 'px';

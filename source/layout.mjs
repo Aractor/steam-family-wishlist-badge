@@ -9,11 +9,15 @@ const fixed = n=> Array.from({length:8},(_,i)=>Number((n>>BigInt(i*8))&255n));
 const row = (id, name) => `<article id="game-${id}" data-rfd-draggable-id="WishlistItem-${id}-0">
   <span class="rank">271</span><a class="cover" href="/app/${id}/"><img alt="" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 288 135'%3E%3Crect width='288' height='135' fill='%23395467'/%3E%3C/svg%3E"></a>
   <div class="text"><a class="title" href="/app/${id}/">${name}</a><div class="categories">MY CATEGORIES: <button>+</button></div><div class="meta">RELEASE DATE: OCT 15, 2026 &nbsp; ENGLISH REVIEWS: VERY POSITIVE</div><div class="tags">USER TAGS: <a href="/search/">Open World</a></div></div>
-  <button class="price">Add to Cart</button></article>`;
-const html = `<!doctype html><style>
+  <div class="purchase"><div class="_6QzykeEsckc-"><a href="/app/${id}/" class="price"><span class="discount">−28%</span><span class="cost">$28.79</span></a><div class="E4PXslhR-fI-"><button class="cart">Add to Cart</button></div></div></div></article>`;
+const html = `<!doctype html><meta charset="utf-8"><style>
   body{margin:0;background:#101820;color:white}
-  article{display:grid;grid-template-columns:32px minmax(72px,24%) minmax(0,1fr) 95px;gap:8px;padding:10px;margin:8px;background:#192a39}
-  .rank,.price{align-self:end}.cover{display:block;align-self:start}.cover img{display:block;width:100%;height:auto}
+  article{min-height:120px;display:grid;grid-template-columns:32px minmax(72px,24%) minmax(0,1fr) 183px;gap:8px;padding:10px;margin:8px;background:#192a39}
+  .rank,.purchase{align-self:end}.purchase{justify-self:end;width:max-content}
+  ._6QzykeEsckc-{background:#0003;padding:2px;display:flex}
+  .price{display:flex;text-decoration:none;font:14px/27px Arial}
+  .discount{background:#344520;color:#c7ed67;padding:0 5px}.cost{padding:0 5px}
+  .cart{white-space:nowrap;background:#608113;color:white;border:0;font:14px/27px Arial;padding:0 8px}.cover{display:block;align-self:start}.cover img{display:block;width:100%;height:auto}
   .text .title{display:block;width:max-content;max-width:100%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font:22px/24px Arial}
   .categories{font:11px/24px Arial}.categories button{font:11px/18px Arial}
   .meta{margin-top:24px;font:11px/14px Arial;white-space:nowrap;overflow:hidden}
@@ -35,18 +39,24 @@ try {
   });
   await page.goto(origin+'/wishlist/');
   await page.evaluate(()=>window.UserConfig={logged_in:true,steamid:'76561190000000001'});
-  const getGeometry=()=>page.locator('article,.rank,.cover,.title,.price,.categories,.meta,.tags').evaluateAll(nodes=>nodes.map(n=>{
+  const getGeometry=()=>page.locator('article,.rank,.cover,.title,.cart,.categories,.meta,.tags').evaluateAll(nodes=>nodes.map(n=>{
     const r=n.getBoundingClientRect();return [r.x,r.y,r.width,r.height];
   }));
   const before=await getGeometry();
+  const price=page.locator('#game-101 .price');
+  const priceBefore=await price.boundingBox();
   await page.addScriptTag({content:script});
-  const badge=page.locator('article > [data-fwb-app="101"]');
+  const badge=page.locator('article [data-fwb-app="101"]');
   await badge.waitFor({timeout:3000});
-  assert.deepEqual(await getGeometry(),before,`Layout changed at width ${width}`);
+  assert.deepEqual(await getGeometry(),before,`Cart, artwork, or row moved at width ${width}`);
+  const cart=await page.locator('#game-101 .cart').boundingBox();
   const mark=await badge.boundingBox(), cover=await page.locator('#game-101 .cover').boundingBox();
   const title=await page.locator('#game-101 .title').boundingBox();
   assert(title.width < 146,'Reproduces the narrow Steam title link');
   assert(mark.x>=cover.x+cover.width,'Badge stays to the right of the artwork');
+  assert.equal(cart.x - (mark.x + mark.width),4,'Icon is directly before the cart button');
+  assert.equal(cart.y + cart.height/2,mark.y + mark.height/2,'Icon is centered with the button');
+  assert.deepEqual(await price.boundingBox(),{...priceBefore,x:priceBefore.x-27},'Only the price slides left to make room');
   assert.equal(await badge.textContent(),'');
   assert.equal(await badge.getAttribute('aria-label'),'In Steam Family Library');
   assert.equal(await badge.getAttribute('role'),'img');
@@ -74,24 +84,27 @@ try {
   });
   for (const r of boxes) {
     assert(!(mark.x<r.x+r.width && mark.x+mark.width>r.x && mark.y<r.y+r.height && mark.y+mark.height>r.y),
-      `Badge overlaps a native element at viewport ${width}`);
+      `Badge overlaps a native element at viewport ${width}: ${JSON.stringify({mark,r})}`);
   }
   assert.equal(await page.locator('#game-102 [data-fwb-app]').count(),0);
   assert.equal(await badge.evaluate(el=>getComputedStyle(el).pointerEvents),'none');
   if (width === 1225 && process.env.FWB_SCREENSHOT) await page.locator('body').screenshot({path:process.env.FWB_SCREENSHOT});
-  await page.locator('#game-101').evaluate(el=>{
-    el.classList.add('blocked');
-    // Opening a native control in the gap must evict, not cover, the badge.
-    const blocker=document.createElement('button');
-    blocker.textContent='Edit this note';
-    Object.assign(blocker.style,{position:'absolute',top:'0',left:'25%',right:'0',bottom:'0',width:'75%'});
-    el.appendChild(blocker);
+  await page.locator('#game-101 .cart').evaluate(el=>{
+    const a=document.createElement('a');
+    a.href='/cart/';
+    a.className='cart';
+    a.textContent='Dans le panier';
+    el.replaceWith(a);
   });
-  await badge.waitFor({state:'detached',timeout:3000});
+  assert.equal(await badge.count(),1,'Localized In Cart keeps exactly one icon');
   await page.locator('#game-101').evaluate(el=>el.setAttribute('data-rfd-draggable-id','WishlistItem-103-0'));
   await badge.waitFor({state:'detached'});
-  assert.equal(await page.locator('#game-101 .cover').evaluate(el=>el.style.position),'');
+  await page.locator('#game-101').evaluate(el=>{
+    el.querySelector('.purchase').remove();
+    el.setAttribute('data-rfd-draggable-id','WishlistItem-101-0');
+  });
+  await page.locator('#game-101 > [data-fwb-app="101"]').waitFor({timeout:3000});
   await page.close();
  }
- console.log('PASS: unchanged Wishlist geometry at 1225, 700 and 425 pixels; exact icon with accessible label instead of banner, no overlap, and dynamic controls and recycled rows verified.');
+ console.log('PASS: icon immediately before Cart at 1225, 700 and 425 pixels; only price shifts, no overlap; localized cart, recycled rows and no-cart fallback verified.');
 } finally { await browser.close(); }
