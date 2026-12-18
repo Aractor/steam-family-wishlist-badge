@@ -457,7 +457,7 @@ function main() {
       });
       document.body?.appendChild(badge);
     }
-    const message = 'Family Wishlist Badge 0.1.3 | ' + stage +
+    const message = 'Family Wishlist Badge 0.1.4 | ' + stage +
       ' | rows: ' + rows + ' | shared titles: ' + ids.size + ' | badges: ' + marked;
     if (badge.textContent !== message) badge.textContent = message;
   }
