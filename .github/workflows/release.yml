@@ -1,0 +1,73 @@
+name: Build and release
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the version in plugin.json from main
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Validate and test
+        shell: bash
+        run: |
+          set -euo pipefail
+          node source/build.mjs
+          git diff --exit-code -- .millennium/Dist
+          node source/protocol.mjs
+          node source/smoke.mjs
+      - name: Build both formats
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(node -p 'require("./plugin.json").version')"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          grep -Fx "version = \"$version\"" millennium.toml
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            [[ "$GITHUB_REF_NAME" == "v$version" ]]
+          fi
+          mkdir -p dist
+          npm exec --yes --package=@steambrew/starlight@1.1.7 -- starlight pack --release -o "$PWD/dist"
+          mv dist/local.family-wishlist-badge.star "dist/Family-Wishlist-Badge-$version.star"
+          staging="$(mktemp -d)"
+          folder="$staging/local.family-wishlist-badge"
+          mkdir -p "$folder/.millennium"
+          cp README.md plugin.json "$folder/"
+          cp -R .millennium/Dist "$folder/.millennium/"
+          archive="$PWD/dist/Family-Wishlist-Badge-$version-Folder.zip"
+          (cd "$staging" && zip -qr "$archive" local.family-wishlist-badge)
+          unzip -t "$archive"
+      - name: Upload test builds
+        if: github.ref_type != 'tag' && !inputs.publish
+        uses: actions/upload-artifact@v4
+        with:
+          name: Family-Wishlist-Badge
+          path: dist/*
+      - name: Publish release downloads
+        if: github.ref_type == 'tag' || (inputs.publish && github.ref == 'refs/heads/main')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(node -p 'require("./plugin.json").version')"
+          tag="v$version"
+          if ! gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --title "Family Wishlist Badge $tag" --notes "Includes a folder-style ZIP and unsigned STAR. Use only one format. Tested with simulated Wishlist data; not verified in a signed-in Steam client."
+          else
+            test "$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = true
+          fi
+          gh release upload "$tag" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false

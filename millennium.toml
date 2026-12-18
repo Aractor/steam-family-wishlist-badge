@@ -1,0 +1,19 @@
+[plugin]
+id = "local.family-wishlist-badge"
+name = "Family Wishlist Badge"
+version = "0.1.1"
+author = "Family Wishlist Badge"
+description = "Shows shared Steam Family games directly on the Store Wishlist."
+
+[backend]
+entry = "source/backend/main.lua"
+sources = ["source/backend/**/*.lua"]
+
+[frontend]
+entry = "source/frontend.ts"
+
+[webkit]
+entry = "source/preload.ts"
+
+[compiler]
+output_path = "dist"
