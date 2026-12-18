@@ -128,5 +128,57 @@ try {
   await page.locator('#game-101 > [data-fwb-app="101"]').waitFor({timeout:3000});
   await page.close();
  }
+ const sessionPage=await browser.newPage();
+ const me='76561190000000001', second=String(other);
+ let serverViewer=me, probes=0, familyReads=0, delayProbe=null;
+ await sessionPage.route('**/*', async route=>{
+   const request=route.request(), url=new URL(request.url());
+   if (url.origin!==origin) return route.abort();
+   if (url.pathname==='/wishlist/') {
+     if (request.isNavigationRequest()) return route.fulfill({contentType:'text/html',body:html});
+     probes++;
+     const id=serverViewer;
+     if (delayProbe) await delayProbe;
+     return route.fulfill({contentType:'text/html',body:'<script type="application/json" id="valve-ssr-data">'+
+       JSON.stringify({UserConfig:{steamid:id,logged_in:!!id}})+'</script>'}).catch(()=>{});
+   }
+   const binary=body=>route.fulfill({contentType:'application/octet-stream',headers:{'x-eresult':'1'},body:Buffer.from(body)});
+   if (url.pathname.endsWith('/GetFamilyGroupForUser/')) { familyReads++; return binary([8,11]); }
+   if (url.pathname.endsWith('/GetSharedLibraryApps/')) {
+     return binary([10,11,8,101,17,...fixed(other),10,11,8,102,17,...fixed(BigInt(me))]);
+   }
+   return route.abort();
+ });
+ await sessionPage.goto(origin+'/wishlist/?fwb_debug=1');
+ await sessionPage.addScriptTag({content:script});
+ const firstBadge=sessionPage.locator('[data-fwb-app="101"]');
+ const secondBadge=sessionPage.locator('[data-fwb-app="102"]');
+ await firstBadge.waitFor({timeout:3000});
+ assert.equal(probes,1);
+ await sessionPage.evaluate(()=>{window.UserConfig={logged_in:false};window.dispatchEvent(new Event('focus'));});
+ await firstBadge.waitFor({state:'detached',timeout:3000});
+ assert.equal(probes,1,'Explicit logout does not reuse or fetch a fallback');
+ serverViewer=second;
+ await sessionPage.evaluate(()=>{delete window.UserConfig;window.dispatchEvent(new Event('focus'));});
+ await secondBadge.waitFor({timeout:3000});
+ assert.equal(await firstBadge.count(),0,'The previous account badge does not survive the switch');
+
+ // Hold a new fallback fetch, then explicitly sign out before its result.
+ // A stale response must not restart family reads or restore either badge.
+ let unpause;
+ delayProbe=new Promise(resolve=>{unpause=resolve;});
+ const started=sessionPage.waitForRequest(req=>!req.isNavigationRequest() && req.url()===origin+'/wishlist/');
+ await sessionPage.evaluate(()=>window.dispatchEvent(new Event('focus')));
+ await started;
+ await secondBadge.waitFor({state:'detached',timeout:3000});
+ const readsBeforeLogout=familyReads;
+ await sessionPage.evaluate(()=>{window.UserConfig={logged_in:false};window.dispatchEvent(new Event('focus'));});
+ await sessionPage.getByText(/No signed-in Store session found/).waitFor({timeout:3000});
+ unpause();
+ await sessionPage.evaluate(()=>window.dispatchEvent(new Event('focus')));
+ assert.equal(familyReads,readsBeforeLogout,'Cancelled lookup cannot restart family reads');
+ assert.equal(await sessionPage.locator('[data-fwb-app]').count(),0);
+ await sessionPage.close();
+ console.log('PASS: isolated Wishlist clears cached badges on logout, account switch and in-flight session invalidation.');
  console.log('PASS: icon immediately before Cart at 1225, 700 and 425 pixels; only price shifts, no overlap; hover text, dismissal, Cart clicks, localized cart, recycled rows and no-cart fallback verified.');
 } finally { await browser.close(); }

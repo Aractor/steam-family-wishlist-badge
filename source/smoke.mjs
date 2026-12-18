@@ -25,11 +25,12 @@ const own = 76561190000000001n, other = own+1n;
 const win = { UserConfig:{logged_in:true,steamid:String(own)}, addEventListener(){},setTimeout,setInterval(){},getComputedStyle:()=>({position:'static'}) };
 const bytes = n => Array.from({length:8},(_,i)=>Number((n>>BigInt(i*8))&255n));
 let calls = 0;
-const ctx = {window:win,document,NodeFilter:{SHOW_TEXT:4},location:{origin,pathname:'/wishlist/',href:origin+'/wishlist/'},URL,TextEncoder,
-  AbortController,clearTimeout,btoa, MutationObserver:class { observe(){} },
-  fetch:async u=>{
+const ctx = {window:win,document,NodeFilter:{SHOW_TEXT:4},location:{origin,pathname:'/wishlist/',href:origin+'/wishlist/'},URL,TextEncoder,TextDecoder,
+  AbortController,AbortSignal,clearTimeout,btoa, MutationObserver:class { observe(){} },
+  fetch:async (u, opts)=>{
     calls++;
     assert.equal(u.origin,origin);
+    assert.equal(opts.redirect,'error');
     const data = u.pathname.endsWith('GetFamilyGroupForUser/')?[8,11]:[10,11,8,101,17,...bytes(other)];
     return new Response(Uint8Array.from(data), {headers:{'x-eresult':'1'}});
   }};
@@ -52,12 +53,15 @@ const isolated = {...ctx, window:{addEventListener(){},setTimeout,setInterval(){
   DOMParser: class { parseFromString() { return {
     getElementById:id=>id==='valve-ssr-data'?{textContent:JSON.stringify({UserConfig:{steamid:String(own),logged_in:true}})}:null,
   }; }},
-  fetch: async u => {
+  fetch: async (u, opts) => {
     if (String(u) === origin+'/wishlist/') {
       calls++;
-      return { ok:true,url:String(u),text:async()=>'<html></html>' };
+      assert.equal(opts.redirect,'error');
+      const response = new Response('<html></html>');
+      Object.defineProperty(response,'url',{value:String(u)});
+      return response;
     }
-    return ctx.fetch(u);
+    return ctx.fetch(u, opts);
   }};
 vm.runInNewContext(read('webkit.js'), isolated);
 for(let i=0;i<15&&!badge;i++) await new Promise(r=>setTimeout(r,50));

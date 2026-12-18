@@ -3,6 +3,10 @@ const ORIGIN = 'https://store.steampowered.com';
 const ROWS = '[data-rfd-draggable-id^="WishlistItem-"],.wishlist_row[data-app-id]';
 const MARK = 'data-fwb-app';
 const TTL = 5 * 60_000;
+const SESSION_TTL = 60_000;
+const MAX_SESSION_BYTES = 4 * 1024 * 1024;
+const MAX_FAMILY_BYTES = 16 * 1024 * 1024;
+type Viewer = string | null | undefined; // account / explicitly signed out / not visible
 type Field = { tag: number; wire: number; value: bigint | Uint8Array };
 type SteamWindow = Window & {
   UserConfig?: { logged_in?: boolean; steamid?: string };
@@ -62,57 +66,94 @@ function word(list: Field[], tag: number, wire: number) {
   return typeof v === 'bigint' ? v : undefined;
 }
 
-function accountId(data: { logged_in?: boolean; steamid?: string; accountid?: number } | undefined): string | null {
-  if (!data || data.logged_in === false) return null;
+function accountId(data: { logged_in?: boolean; steamid?: string; accountid?: number } | undefined): Viewer {
+  if (!data) return undefined;
+  if (data.logged_in === false) return null;
   if (typeof data.steamid === 'string' && /^[1-9]\d{16}$/.test(data.steamid)) return data.steamid;
   if (Number.isInteger(data.accountid) && data.accountid! > 0 && data.accountid! <= 0xffffffff) {
     return String(76561197960265728n + BigInt(data.accountid!));
   }
-  return null;
+  return undefined;
 }
 
-function viewerFromDocument(doc: Document): string | null {
+function viewerFromDocument(doc: Document): Viewer {
   try {
     const ssr = doc.getElementById('valve-ssr-data')?.textContent;
-    if (ssr) return accountId(JSON.parse(ssr).UserConfig);
+    if (ssr) {
+      const account = accountId(JSON.parse(ssr).UserConfig);
+      if (account !== undefined) return account;
+    }
     const legacy = doc.getElementById('application_config')?.dataset.userinfo;
-    return legacy ? accountId(JSON.parse(legacy)) : null;
-  } catch { return null; }
+    return legacy ? accountId(JSON.parse(legacy)) : undefined;
+  } catch { return undefined; }
 }
-function viewer(): string | null {
-  return accountId((window as SteamWindow).UserConfig) || viewerFromDocument(document);
+function viewer(): Viewer {
+  const live = accountId((window as SteamWindow).UserConfig);
+  if (live === null) return null;
+  const dom = viewerFromDocument(document);
+  return dom !== undefined ? dom : live;
+}
+
+async function boundedBody(res: Response, limit: number): Promise<Uint8Array> {
+  const declared = res.headers.get('content-length');
+  if (declared && /^\d+$/.test(declared) && Number(declared) > limit) {
+    if (res.body) void res.body.cancel().catch(() => {});
+    throw Error('Unexpectedly large response');
+  }
+  if (!res.body) throw Error('Missing response body');
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0, complete = false;
+  try {
+    while (true) {
+      const {done, value} = await reader.read();
+      if (done) break;
+      if (!value.byteLength) continue;
+      if (value.byteLength > limit - total) throw Error('Unexpectedly large response');
+      chunks.push(value);
+      total += value.byteLength;
+    }
+    complete = true;
+  } finally {
+    if (!complete) void reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+  const body = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) { body.set(chunk, offset); offset += chunk.byteLength; }
+  return body;
 }
 
 // Millennium's packaged web scripts run in an isolated world. In the current SSR
 // Store the page removes its bootstrap element after reading it. Read a fresh
 // copy of the same signed-in Store page without executing its scripts.
-async function sessionViewer(): Promise<string | null> {
+async function sessionViewer(abort: AbortController): Promise<string | null> {
   const url = new URL('/wishlist/', ORIGIN);
-  const abort = new AbortController();
   const timer = window.setTimeout(() => abort.abort(), 8000);
   try {
-    const res = await fetch(url, { credentials: 'same-origin', cache: 'no-store', signal: abort.signal });
+    const res = await fetch(url, { credentials: 'same-origin', redirect: 'error',
+      cache: 'no-store', signal: abort.signal });
     if (!res.ok || new URL(res.url).origin !== ORIGIN) return null;
-    return viewerFromDocument(new DOMParser().parseFromString(await res.text(), 'text/html'));
+    const body = await boundedBody(res, MAX_SESSION_BYTES);
+    return viewerFromDocument(new DOMParser().parseFromString(new TextDecoder().decode(body), 'text/html')) ?? null;
   } finally { clearTimeout(timer); }
 }
 
-async function familyCall(method: 'GetFamilyGroupForUser' | 'GetSharedLibraryApps', body: number[]) {
+async function familyCall(method: 'GetFamilyGroupForUser' | 'GetSharedLibraryApps', body: number[], sessionSignal: AbortSignal) {
   const url = new URL('/um/FamilyGroups/' + method + '/', ORIGIN);
   url.searchParams.set('input_protobuf_encoded', btoa(String.fromCharCode(...body)));
   const abort = new AbortController();
   const timer = window.setTimeout(() => abort.abort(), 8000);
   try {
+    const signal = AbortSignal.any([sessionSignal, abort.signal]);
     const res = await fetch(url, { credentials: 'same-origin', redirect: 'error',
-      cache: 'no-store', signal: abort.signal });
+      cache: 'no-store', signal });
     const code = res.headers.get('x-eresult');
     if (!res.ok || code !== '1') {
       const status = code && /^\d{1,4}$/.test(code) ? 'Steam result ' + code : 'HTTP ' + res.status;
       throw Error(method + ' failed (' + status + ')');
     }
-    const buffer = await res.arrayBuffer();
-    if (buffer.byteLength > 16 * 1024 * 1024) throw Error('Unexpectedly large response');
-    return fields(new Uint8Array(buffer));
+    return fields(await boundedBody(res, MAX_FAMILY_BYTES));
   } finally { clearTimeout(timer); }
 }
 
@@ -139,15 +180,15 @@ function familyIds(response: Field[], sid: string) {
   return eligible;
 }
 
-async function readFamily(sid: string) {
-  const membership = await familyCall('GetFamilyGroupForUser', [8, ...encodeVarint(BigInt(sid))]);
+async function readFamily(sid: string, signal: AbortSignal) {
+  const membership = await familyCall('GetFamilyGroupForUser', [8, ...encodeVarint(BigInt(sid))], signal);
   const group = word(membership, 1, 0);
   if (!group || word(membership, 2, 0) === 1n) return new Set<string>();
   // Include our own copies for subtraction. Excluded/free copies do not get a badge.
   const lang = [...new TextEncoder().encode('english')];
   const response = await familyCall('GetSharedLibraryApps', [
     9, ...encodeFixed(group), 16, 1, 24, 0, 42, lang.length, ...lang, 65, ...encodeFixed(BigInt(sid)),
-  ]);
+  ], signal);
   return familyIds(response, sid);
 }
 
@@ -373,8 +414,10 @@ export default function main() {
   if (location.origin !== ORIGIN || w.__fwbRunning) return;
   w.__fwbRunning = true;
   let sid: string | null = null, ids = new Set<string>(), until = 0, timer = 0;
-  let flight: { sid: string } | null = null;
-  let lookedUp: string | null = null, sessionPending = false, sessionRetry = 0;
+  let flight: AbortController | null = null;
+  let fallback: { id: string; expires: number } | null = null, sessionRetry = 0;
+  let sessionJob: AbortController | null = null;
+  let pathname = location.pathname;
   let stage = 'Waiting for Wishlist rows', debug = false;
   function diagnostics(rows: number, marked: number) {
     if (!debug && !new URL(location.href).searchParams.has('fwb_debug')) {
@@ -398,33 +441,66 @@ export default function main() {
   }
   const isWishlist = () => /^\/wishlist(?:\/(?:profiles|id)\/[^/]+)?\/?$/.test(location.pathname);
   const clearBadges = () => document.querySelectorAll<HTMLElement>('[' + MARK + ']').forEach(removeBadge);
+  function clearIdentity() {
+    flight?.abort();
+    sid = null; ids = new Set(); until = 0; flight = null;
+    clearBadges();
+  }
+  function forgetFallback() {
+    sessionJob?.abort();
+    sessionJob = null;
+    fallback = null;
+    sessionRetry = 0;
+  }
+  function recheckSession() {
+    if (isWishlist() && viewer() === undefined && (fallback || sessionJob)) {
+      forgetFallback();
+      clearIdentity();
+    }
+    schedule();
+  }
   function scan() {
+    if (location.pathname !== pathname) {
+      pathname = location.pathname;
+      forgetFallback();
+      clearIdentity();
+    }
     if (!isWishlist()) {
-      if (sid) clearBadges();
-      sid = null; ids = new Set(); until = 0; flight = null;
       document.getElementById('fwb-diagnostics')?.remove();
       return;
     }
     const rows = document.querySelectorAll<HTMLElement>(ROWS);
-    const next = viewer() || lookedUp;
-    if (!next && !sessionPending && Date.now() >= sessionRetry) {
+    const live = viewer();
+    const now = Date.now();
+    if (live !== undefined && (sessionJob || fallback || sessionRetry)) forgetFallback();
+    if (fallback && fallback.expires <= now) fallback = null;
+    const next = live === undefined ? fallback?.id ?? null : live;
+    if (next !== sid) { clearIdentity(); sid = next; }
+    if (live === undefined && !next && !sessionJob && now >= sessionRetry) {
       stage = 'Checking Steam Store session';
-      sessionPending = true;
-      sessionViewer().then(id => {
-        lookedUp = id;
+      const job = new AbortController(), requestedPath = pathname;
+      sessionJob = job;
+      sessionViewer(job).then(id => {
+        if (sessionJob !== job || location.pathname !== requestedPath || viewer() !== undefined) return;
+        fallback = id ? { id, expires: Date.now() + SESSION_TTL } : null;
         stage = id ? 'Store session found' : 'No signed-in Store session found';
-      }, () => { stage = 'Could not read the Store session'; }).finally(() => {
-        sessionPending = false; sessionRetry = Date.now() + 60_000; schedule();
+      }, () => {
+        if (sessionJob === job) stage = 'Could not read the Store session';
+      }).finally(() => {
+        if (sessionJob !== job) return;
+        sessionJob = null;
+        sessionRetry = fallback ? fallback.expires : Date.now() + SESSION_TTL;
+        schedule();
       });
     }
-    if (next !== sid) { sid = next; ids = new Set(); until = 0; flight = null; clearBadges(); }
+    if (live === null) stage = 'No signed-in Store session found';
     if (!next) { diagnostics(rows.length, 0); return; }
     if (!rows.length) stage = 'Store session found; waiting for Wishlist rows';
     if (rows.length && !flight && Date.now() >= until) {
-      const job = { sid: next };
+      const job = new AbortController();
       flight = job;
       stage = 'Reading Steam Family library';
-      readFamily(next).then(found => {
+      readFamily(next, job.signal).then(found => {
         if (flight === job) {
           ids = found; until = Date.now() + TTL; stage = 'Family data read';
         }
@@ -461,8 +537,9 @@ export default function main() {
       }
     }).observe(document.documentElement, { subtree: true, childList: true, characterData: true, attributes: true,
       attributeFilter: ['data-rfd-draggable-id', 'data-app-id', 'href'] });
-    window.addEventListener('popstate', schedule);
-    window.addEventListener('focus', schedule);
+    window.addEventListener('popstate', recheckSession);
+    window.addEventListener('pageshow', event => { if (event.persisted) recheckSession(); });
+    window.addEventListener('focus', recheckSession);
     window.addEventListener('resize', () => { hideTooltip(); schedule(); });
     window.addEventListener('scroll', hideTooltip, {capture: true, passive: true});
     window.addEventListener('blur', hideTooltip);
@@ -472,7 +549,7 @@ export default function main() {
         debug = !debug; schedule();
       }
     });
-    document.addEventListener('visibilitychange', schedule);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) recheckSession(); });
     window.setInterval(() => { if (isWishlist() || sid) schedule(); }, 15_000);
     schedule();
   }

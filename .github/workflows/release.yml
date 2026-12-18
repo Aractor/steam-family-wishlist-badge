@@ -14,10 +14,16 @@ jobs:
   package:
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      contents: read
+    outputs:
+      version: ${{ steps.package.outputs.version }}
+      commit: ${{ steps.package.outputs.commit }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '24'
       - name: Validate and test
@@ -28,15 +34,19 @@ jobs:
           git diff --exit-code -- .millennium/Dist
           node source/protocol.mjs
           node source/smoke.mjs
+          node source/security.mjs
       - name: Build both formats
+        id: package
         shell: bash
         run: |
           set -euo pipefail
           version="$(node -p 'require("./plugin.json").version')"
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           grep -Fx "version = \"$version\"" millennium.toml
+          commit="$(git rev-parse HEAD)"
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
             [[ "$GITHUB_REF_NAME" == "v$version" ]]
+            git merge-base --is-ancestor "$commit" refs/remotes/origin/main
           fi
           mkdir -p dist
           npm exec --yes --package=@steambrew/starlight@1.1.7 -- starlight pack --release -o "$PWD/dist"
@@ -50,25 +60,51 @@ jobs:
           archive="$PWD/dist/family-wishlist-badge-$version.zip"
           (cd "$staging" && zip -qr "$archive" local.family-wishlist-badge)
           unzip -t "$archive"
-      - name: Upload test builds
-        if: github.ref_type != 'tag' && !inputs.publish
-        uses: actions/upload-artifact@v4
+          printf 'version=%s\ncommit=%s\n' "$version" "$commit" >> "$GITHUB_OUTPUT"
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: Family-Wishlist-Badge
-          path: dist/*
+          path: |
+            dist/family-wishlist-badge-${{ steps.package.outputs.version }}.zip
+            dist/family-wishlist-badge-${{ steps.package.outputs.version }}.star
+          if-no-files-found: error
+
+  publish:
+    needs: package
+    if: github.ref_type == 'tag' || (inputs.publish && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download packages
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: Family-Wishlist-Badge
+          path: dist
       - name: Publish release downloads
-        if: github.ref_type == 'tag' || (inputs.publish && github.ref == 'refs/heads/main')
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.package.outputs.version }}
+          COMMIT: ${{ needs.package.outputs.commit }}
         shell: bash
         run: |
           set -euo pipefail
-          version="$(node -p 'require("./plugin.json").version')"
-          tag="v$version"
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          tag="v$VERSION"
+          zip="dist/family-wishlist-badge-$VERSION.zip"
+          star="dist/family-wishlist-badge-$VERSION.star"
+          [[ -s "$zip" && -s "$star" && ! -L "$zip" && ! -L "$star" ]]
+          tag_ref="$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag" --jq ".[] | select(.ref == \"refs/tags/$tag\") | .ref")"
+          if [[ -n "$tag_ref" ]]; then
+            git_sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)"
+            [[ "$git_sha" == "$COMMIT" ]]
+          fi
           if ! gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --title "Family Wishlist Badge $tag" --notes "Includes a folder-style ZIP and unsigned STAR. Use only one format. Tested with simulated Wishlist data; not verified in a signed-in Steam client."
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$COMMIT" --draft --title "Family Wishlist Badge $tag" --notes "Includes a folder-style ZIP and unsigned STAR. Use only one format. Tested with simulated Wishlist data; not verified in a signed-in Steam client."
           else
             test "$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = true
           fi
-          gh release upload "$tag" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+          gh release upload "$tag" "$zip" "$star" --repo "$GITHUB_REPOSITORY" --clobber
           gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false
