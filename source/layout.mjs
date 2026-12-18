@@ -128,6 +128,72 @@ try {
   await page.locator('#game-101 > [data-fwb-app="101"]').waitFor({timeout:3000});
   await page.close();
  }
+ // Exercise a larger fallback list: an unrelated mutation must not read
+ // wishlist geometry, and a changed row must not measure its neighbors.
+ const perfPage=await browser.newPage({viewport:{width:1225,height:650}});
+ const perfRows=html.slice(0,html.indexOf('</style>')+8)+Array.from({length:80},(_,i)=>
+   row(i+1,'Example game '+(i+1))).join('').replaceAll('_6QzykeEsckc-', 'alternate-purchase');
+ await perfPage.route('**/*', r=>{
+   const url=new URL(r.request().url());
+   if (url.origin!==origin) return r.abort();
+   if (url.pathname==='/wishlist/') return r.fulfill({contentType:'text/html',body:perfRows});
+   const binary=body=>r.fulfill({contentType:'application/octet-stream',headers:{'x-eresult':'1'},body:Buffer.from(body)});
+   if (url.pathname.endsWith('/GetFamilyGroupForUser/')) return binary([8,11]);
+   if (url.pathname.endsWith('/GetSharedLibraryApps/')) {
+     return binary(Array.from({length:40},(_,i)=>[10,11,8,i+1,17,...fixed(other)]).flat());
+   }
+   return r.abort();
+ });
+ await perfPage.goto(origin+'/wishlist/');
+ await perfPage.evaluate(()=>{
+   window.UserConfig={logged_in:true,steamid:'76561190000000001'};
+   const timeout=window.setTimeout;
+   let afterScan;
+   window.setTimeout=(fn,ms,...args)=>timeout.call(window,ms===60 ? (...inner)=>{
+     fn(...inner);
+     const signal=afterScan;
+     afterScan=undefined;
+     signal?.();
+   } : fn,ms,...args);
+   window.afterWishlistScan=()=>new Promise(resolve=>{afterScan=resolve;});
+ });
+ await perfPage.addScriptTag({content:script});
+ await perfPage.waitForFunction(()=>document.querySelectorAll('[data-fwb-app]').length===40);
+ const measure=async task=>perfPage.evaluate(async task=>{
+   await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+   const calls=[], originals=[];
+   const instrument=(prototype,key)=>{const orig=prototype[key];originals.push(()=>{prototype[key]=orig});
+     prototype[key]=function(...args) {
+       const owner=this instanceof Range ? this.commonAncestorContainer.parentElement : this;
+       calls.push(owner?.closest?.('article')?.id ?? 'outside');
+       return orig.apply(this,args);
+     };
+   };
+   instrument(Element.prototype,'getBoundingClientRect');
+   instrument(Element.prototype,'getClientRects');
+   instrument(Range.prototype,'getClientRects');
+   try {
+     const scan=window.afterWishlistScan();
+     if(task==='unrelated') document.body.appendChild(document.createElement('aside'));
+     else document.querySelector('#game-2 .tags').append(' Extra tag');
+     await scan;
+     return calls;
+   } finally { originals.forEach(restore=>restore()); }
+ },task);
+ // Let ResizeObserver's initial subscriptions settle before measuring.
+ await perfPage.evaluate(async ()=>{
+   await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+   const scan=window.afterWishlistScan();
+   document.body.appendChild(document.createElement('aside'));
+   await scan;
+ });
+ const unrelated=await measure('unrelated');
+ assert.deepEqual(unrelated,[],'Unrelated DOM updates do not measure Wishlist rows');
+ const changed=await measure('row');
+ assert(changed.length>0 && changed.every(id=>id==='game-2'),'Measure only the changed row');
+ console.log('PASS: 80-row fallback fixture: zero geometry reads for unrelated updates; changed row only.');
+ await perfPage.close();
+
  const sessionPage=await browser.newPage();
  const me='76561190000000001', second=String(other);
  let serverViewer=me, probes=0, familyReads=0, delayProbe=null;
@@ -155,13 +221,43 @@ try {
  const secondBadge=sessionPage.locator('[data-fwb-app="102"]');
  await firstBadge.waitFor({timeout:3000});
  assert.equal(probes,1);
+ const firstReadCount=familyReads;
+ const renewal=sessionPage.waitForResponse(res=>res.url()===origin+'/wishlist/' && !res.request().isNavigationRequest());
+ await sessionPage.evaluate(()=>{
+   const now=Date.now;
+   Date.now=()=>now()+56_000;
+   window.originalFamilyBadge=document.querySelector('[data-fwb-app="101"]');
+   document.body.appendChild(document.createElement('aside'));
+ });
+ await renewal;
+ await sessionPage.waitForFunction(()=>document.querySelector('[data-fwb-app="101"]')===window.originalFamilyBadge);
+ assert.equal(familyReads,firstReadCount,'Same-account renewal reuses the unexpired ownership cache');
+ assert.equal(probes,2);
  await sessionPage.evaluate(()=>{window.UserConfig={logged_in:false};window.dispatchEvent(new Event('focus'));});
  await firstBadge.waitFor({state:'detached',timeout:3000});
- assert.equal(probes,1,'Explicit logout does not reuse or fetch a fallback');
+ assert.equal(probes,2,'Explicit logout does not reuse or fetch a fallback');
  serverViewer=second;
  await sessionPage.evaluate(()=>{delete window.UserConfig;window.dispatchEvent(new Event('focus'));});
  await secondBadge.waitFor({timeout:3000});
+ assert.equal(familyReads,firstReadCount+1,'Only switching to a new account caused another family read');
  assert.equal(await firstBadge.count(),0,'The previous account badge does not survive the switch');
+
+ // A rejected session must discard the cache, even if the same account logs
+ // back in before the normal five-minute ownership refresh.
+ serverViewer=null;
+ await sessionPage.evaluate(()=>window.dispatchEvent(new Event('focus')));
+ await secondBadge.waitFor({state:'detached',timeout:3000});
+ await sessionPage.getByText(/No signed-in Store session found/).waitFor({timeout:3000});
+ const beforeReturn=familyReads;
+ serverViewer=second;
+ await sessionPage.evaluate(()=>{
+   const now=Date.now;
+   Date.now=()=>now()+61_000;
+   document.body.appendChild(document.createElement('aside'));
+ });
+ await secondBadge.waitFor({timeout:3000});
+ assert.equal(familyReads,beforeReturn+1,'A failed verification discards the previous account cache');
+
 
  // Hold a new fallback fetch, then explicitly sign out before its result.
  // A stale response must not restart family reads or restore either badge.
@@ -179,6 +275,6 @@ try {
  assert.equal(familyReads,readsBeforeLogout,'Cancelled lookup cannot restart family reads');
  assert.equal(await sessionPage.locator('[data-fwb-app]').count(),0);
  await sessionPage.close();
- console.log('PASS: isolated Wishlist clears cached badges on logout, account switch and in-flight session invalidation.');
+ console.log('PASS: isolated Wishlist reuses same-account cache and clears badges on logout, account switch, failed verification and in-flight session invalidation.');
  console.log('PASS: icon immediately before Cart at 1225, 700 and 425 pixels; only price shifts, no overlap; hover text, dismissal, Cart clicks, localized cart, recycled rows and no-cart fallback verified.');
 } finally { await browser.close(); }

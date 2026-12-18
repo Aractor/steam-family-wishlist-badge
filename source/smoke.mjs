@@ -18,7 +18,7 @@ const title = { href:origin+'/app/101/', querySelector:()=>art };
 const row = { style:{position:''}, getBoundingClientRect:()=>rect(10,10,500,130),
   offsetWidth:500,offsetHeight:130,clientLeft:0,clientTop:0,scrollLeft:0,scrollTop:0,
   appendChild:n=>{badge=n; n.parentElement=row;},getAttribute:()=> 'WishlistItem-101-0',
-  matches:()=>false, querySelectorAll:s=>s==='a[href]'?[title]:[],querySelector:()=>badge };
+  isConnected:true, matches:s=>s.startsWith('[data-rfd'), querySelectorAll:s=>s==='a[href]'?[title]:[],querySelector:()=>badge };
 const document = { documentElement:{}, createTreeWalker:()=>({nextNode:()=>null}),createRange:()=>({}), getElementById:()=>null, addEventListener(){}, getElementById:()=>null, querySelectorAll:s=>s.startsWith('[data-rfd')?[row]:[],
   createElement(){ const attrs = {}; return {style:{}, addEventListener(){}, setAttribute:(k,v)=>{attrs[k]=v;}, getAttribute:k=>attrs[k]}; } };
 const own = 76561190000000001n, other = own+1n;
@@ -49,7 +49,7 @@ console.log('PASS: packaged desktop entry registers; packaged web entry renders 
 
 badge = undefined;
 calls = 0;
-const isolated = {...ctx, window:{addEventListener(){},setTimeout,setInterval(){},getComputedStyle:()=>({position:'static'})},
+const isolated = {...ctx, window:{addEventListener(){},setTimeout(fn,ms){const handle=setTimeout(fn,ms);if(ms>50000)handle.unref();return handle;},setInterval(){},getComputedStyle:()=>({position:'static'})},
   DOMParser: class { parseFromString() { return {
     getElementById:id=>id==='valve-ssr-data'?{textContent:JSON.stringify({UserConfig:{steamid:String(own),logged_in:true}})}:null,
   }; }},

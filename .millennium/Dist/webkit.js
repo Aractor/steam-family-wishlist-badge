@@ -378,47 +378,68 @@ function makeBadge(id        , inPurchaseStrip         ) {
   return badge;
 }
 
-function addBadge(row             , id        ) {
+// Build a placement plan without mutating the document. Applying all plans
+// together avoids forcing the next row to lay out after the previous write.
+function planBadge(row             , id               ) {
   let badge = row.querySelector             ('[' + MARK + ']');
+  const remove = badge ? () => removeBadge(badge ) : null;
+  if (!id) return { apply: remove, watchSize: false };
   const action = cartAction(row);
   if (action) {
-    if (badge?.getAttribute(MARK) === id && badge.nextElementSibling === action) return;
-    if (badge) removeBadge(badge);
-    action.before(makeBadge(id, true));
-    return;
+    return {
+      watchSize: false,
+      apply: badge?.getAttribute(MARK) === id && badge.nextElementSibling === action ? null : () => {
+        if (badge) removeBadge(badge);
+        action.before(makeBadge(id, true));
+      },
+    };
   }
 
-  // If Steam has no standard purchase strip, try the space immediately before
-  // the visible Cart button without covering the price. Games without that
-  // space (or without a Cart control) retain the non-overlapping details badge.
   const artwork = artworkFor(row, id);
   const slot = standaloneCartSlot(row) ?? (artwork && badgeSlot(row, artwork));
-  if (!slot) { if (badge) removeBadge(badge); return; }
-  if (badge && (badge.parentElement !== row || badge.getAttribute(MARK) !== id)) {
-    removeBadge(badge);
-    badge = null;
-  }
-  if (!badge) {
-    if (window.getComputedStyle(row).position === 'static') {
-      positionedRows.set(row, row.style.position);
-      row.style.position = 'relative';
-    }
-    badge = makeBadge(id, false);
-    row.appendChild(badge);
-  }
-  badge.style.left = slot.left + 'px';
-  badge.style.top = slot.top + 'px';
+  if (!slot) return { apply: remove, watchSize: true };
+  const reuse = badge?.parentElement === row && badge.getAttribute(MARK) === id;
+  const needsPosition = !reuse && (positionedRows.has(row) || window.getComputedStyle(row).position === 'static');
+  const left = slot.left + 'px', top = slot.top + 'px';
+  return {
+    watchSize: true,
+    apply: () => {
+      if (!reuse) {
+        if (badge) removeBadge(badge);
+        if (needsPosition) {
+          positionedRows.set(row, row.style.position);
+          row.style.position = 'relative';
+        }
+        badge = makeBadge(id, false);
+        row.appendChild(badge);
+      }
+      if (badge .style.left !== left) badge .style.left = left;
+      if (badge .style.top !== top) badge .style.top = top;
+    },
+  };
 }
 
 function main() {
   const w = window               ;
   if (location.origin !== ORIGIN || w.__fwbRunning) return;
   w.__fwbRunning = true;
-  let sid                = null, ids = new Set        (), until = 0, timer = 0;
+  let sid                = null, ids = new Set        (), timer = 0;
+  let library                                                              = null;
+  let familyRetry = 0, renewTimer = 0, expiryTimer = 0;
   let flight                         = null;
   let fallback                                         = null, sessionRetry = 0;
   let sessionJob                         = null;
-  let pathname = location.pathname;
+  let pathname = location.pathname, seedRows = true;
+  const rows = new Map                     ();
+  const dirty = new Set             ();
+  const watched = new Set             ();
+  const resizeObserver = typeof ResizeObserver === 'function' ? new ResizeObserver(entries => {
+    for (const entry of entries) {
+      const row = entry.target               ;
+      if (watched.has(row)) dirty.add(row);
+    }
+    if (dirty.size) schedule();
+  }) : null;
   let stage = 'Waiting for Wishlist rows', debug = false;
   function diagnostics(rows        , marked        ) {
     if (!debug && !new URL(location.href).searchParams.has('fwb_debug')) {
@@ -441,73 +462,144 @@ function main() {
     if (badge.textContent !== message) badge.textContent = message;
   }
   const isWishlist = () => /^\/wishlist(?:\/(?:profiles|id)\/[^/]+)?\/?$/.test(location.pathname);
-  const clearBadges = () => document.querySelectorAll             ('[' + MARK + ']').forEach(removeBadge);
-  function clearIdentity() {
+  function registry(row             ) {
+    const id = row.isConnected && row.matches(ROWS) ? rowId(row) : null;
+    if (id) rows.set(row, id);
+    else if (!rows.delete(row)) return;
+    dirty.add(row);
+  }
+  function registerTree(node      ) {
+    if (node.nodeType !== 1) return;
+    const el = node               ;
+    if (el.matches(ROWS) || rows.has(el)) registry(el);
+    el.querySelectorAll             (ROWS).forEach(registry);
+  }
+  function watchSize(row             , watch         ) {
+    if (!resizeObserver) return;
+    if (watch && !watched.has(row)) { watched.add(row); resizeObserver.observe(row); }
+    else if (!watch && watched.delete(row)) resizeObserver.unobserve(row);
+  }
+  function useTitles(next             ) {
+    if (ids === next) return;
+    for (const [row, id] of rows) if (ids.has(id) !== next.has(id)) dirty.add(row);
+    ids = next;
+  }
+  function pauseIdentity() {
     flight?.abort();
-    sid = null; ids = new Set(); until = 0; flight = null;
-    clearBadges();
+    flight = null;
+    sid = null;
+    familyRetry = 0;
+    useTitles(new Set());
   }
   function forgetFallback() {
     sessionJob?.abort();
     sessionJob = null;
     fallback = null;
     sessionRetry = 0;
+    clearTimeout(renewTimer);
+    clearTimeout(expiryTimer);
+    renewTimer = expiryTimer = 0;
   }
   function recheckSession() {
     if (isWishlist() && viewer() === undefined && (fallback || sessionJob)) {
       forgetFallback();
-      clearIdentity();
+      pauseIdentity();
+      // Remove private indicators immediately; cached titles stay unusable
+      // until Steam confirms the same account again.
+      renderDirty();
     }
     schedule();
+  }
+  function renderDirty() {
+    if (!dirty.size) return;
+    const plans = Array.from(dirty, row => {
+      const id = rows.get(row);
+      const plan = planBadge(row, id && ids.has(id) && !row.matches('.ds_owned') ? id : null);
+      return { row, ...plan };
+    });
+    dirty.clear();
+    for (const {row, apply, watchSize: watch} of plans) {
+      apply?.();
+      watchSize(row, watch);
+    }
   }
   function scan() {
     if (location.pathname !== pathname) {
       pathname = location.pathname;
       forgetFallback();
-      clearIdentity();
+      library = null;
+      pauseIdentity();
+      renderDirty();
+      rows.clear();
+      dirty.clear();
+      watched.clear();
+      resizeObserver?.disconnect();
+      seedRows = true;
     }
     if (!isWishlist()) {
       document.getElementById('fwb-diagnostics')?.remove();
       return;
     }
-    const rows = document.querySelectorAll             (ROWS);
-    const live = viewer();
-    const now = Date.now();
+    if (seedRows) {
+      seedRows = false;
+      document.querySelectorAll             (ROWS).forEach(registry);
+    }
+    const live = viewer(), now = Date.now();
     if (live !== undefined && (sessionJob || fallback || sessionRetry)) forgetFallback();
+    if (live === null) library = null;
     if (fallback && fallback.expires <= now) fallback = null;
     const next = live === undefined ? fallback?.id ?? null : live;
-    if (next !== sid) { clearIdentity(); sid = next; }
-    if (live === undefined && !next && !sessionJob && now >= sessionRetry) {
-      stage = 'Checking Steam Store session';
+    if (next !== sid) {
+      pauseIdentity();
+      sid = next;
+      if (next && library?.id !== next) library = null;
+      if (next && library && library.expires > now) {
+        useTitles(library.titles);
+        stage = 'Family data read';
+      }
+    }
+    // Refresh shortly before expiration. An unanswered probe never extends
+    // the old session's deadline or authorizes displaying cached titles.
+    if (live === undefined && !sessionJob && now >= sessionRetry) {
       const job = new AbortController(), requestedPath = pathname;
+      if (!next) stage = 'Checking Steam Store session';
       sessionJob = job;
-      sessionViewer(job).then(id => {
+      const applySessionResult = (id               , failed         ) => {
         if (sessionJob !== job || location.pathname !== requestedPath || viewer() !== undefined) return;
+        if (!id || (library && library.id !== id)) library = null;
         fallback = id ? { id, expires: Date.now() + SESSION_TTL } : null;
-        stage = id ? 'Store session found' : 'No signed-in Store session found';
-      }, () => {
-        if (sessionJob === job) stage = 'Could not read the Store session';
-      }).finally(() => {
+        clearTimeout(expiryTimer);
+        expiryTimer = id ? window.setTimeout(schedule, SESSION_TTL) : 0;
+        stage = failed ? 'Could not read the Store session'
+          : !id ? 'No signed-in Store session found'
+          : library && library.expires > Date.now() ? 'Family data read' : 'Store session found';
+      };
+      sessionViewer(job).then(id => applySessionResult(id, false), () => applySessionResult(null, true)).finally(() => {
         if (sessionJob !== job) return;
         sessionJob = null;
-        sessionRetry = fallback ? fallback.expires : Date.now() + SESSION_TTL;
+        sessionRetry = fallback ? fallback.expires - 5000 : Date.now() + SESSION_TTL;
+        clearTimeout(renewTimer);
+        renewTimer = window.setTimeout(schedule, Math.max(0, sessionRetry - Date.now()));
         schedule();
       });
     }
     if (live === null) stage = 'No signed-in Store session found';
-    if (!next) { diagnostics(rows.length, 0); return; }
-    if (!rows.length) stage = 'Store session found; waiting for Wishlist rows';
-    if (rows.length && !flight && Date.now() >= until) {
+    if (next && !rows.size) stage = 'Store session found; waiting for Wishlist rows';
+    if (next && rows.size && !flight && now >= familyRetry && (!library || now >= library.expires)) {
       const job = new AbortController();
       flight = job;
       stage = 'Reading Steam Family library';
       readFamily(next, job.signal).then(found => {
         if (flight === job) {
-          ids = found; until = Date.now() + TTL; stage = 'Family data read';
+          library = { id: next, titles: found, expires: Date.now() + TTL };
+          useTitles(found);
+          stage = 'Family data read';
         }
       }, error => {
         if (flight === job) {
-          ids = new Set(); until = Date.now() + 60_000;
+          library = null;
+          useTitles(new Set());
+          familyRetry = Date.now() + SESSION_TTL;
           stage = error instanceof Error && /^(GetFamilyGroupForUser|GetSharedLibraryApps) failed/.test(error.message)
             ? error.message : 'Could not read family data';
         }
@@ -515,33 +607,55 @@ function main() {
         if (flight === job) { flight = null; schedule(); }
       });
     }
-    for (const row of rows) {
-      const id = rowId(row);
-      if (id && ids.has(id) && !row.matches('.ds_owned')) addBadge(row, id);
-      else {
-        const badge = row.querySelector             ('[' + MARK + ']');
-        if (badge) removeBadge(badge);
-      }
-    }
-    diagnostics(rows.length, document.querySelectorAll('[' + MARK + ']').length);
+    renderDirty();
+    if (debug || new URL(location.href).searchParams.has('fwb_debug')) {
+      diagnostics(rows.size, document.querySelectorAll('[' + MARK + ']').length);
+    } else document.getElementById('fwb-diagnostics')?.remove();
   }
   function schedule() {
     if (timer) return;
     timer = window.setTimeout(() => { timer = 0; scan(); }, 60);
   }
   function boot() {
+    const pluginNode = (e         ) => e.matches('[' + MARK + '],[data-fwb-tooltip],#fwb-diagnostics');
     new MutationObserver(records => {
       if (hoveredBadge && (!hoveredBadge.isConnected || !isWishlist())) hideTooltip();
-      if (isWishlist() || sid) {
-        if (records.some(record => record.type === 'attributes' || record.type === 'characterData' || [...record.addedNodes, ...record.removedNodes]
-          .some(n => n.nodeType === 1 && !(n           ).hasAttribute(MARK)))) schedule();
+      if (location.pathname !== pathname) { schedule(); return; }
+      if (!isWishlist()) return;
+      let changed = false;
+      for (const record of records) {
+        const target = record.target.nodeType === 1 ? record.target            : record.target.parentElement;
+        if (!target || target.closest('[' + MARK + '],[data-fwb-tooltip],#fwb-diagnostics')) continue;
+        if (record.type === 'childList') {
+          const nodes = [...record.addedNodes, ...record.removedNodes].filter(n =>
+            n.nodeType !== 1 || !pluginNode(n           ));
+          if (!nodes.length) continue;
+          for (const node of nodes) registerTree(node);
+        }
+        if (target.matches(ROWS) || rows.has(target               )) registry(target               );
+        else {
+          const row = target.closest             (ROWS);
+          if (row) registry(row);
+        }
+        // Auth/UI state may change outside the list; check the session without
+        // scanning those unrelated nodes for badge geometry.
+        changed = true;
       }
+      if (changed) schedule();
     }).observe(document.documentElement, { subtree: true, childList: true, characterData: true, attributes: true,
-      attributeFilter: ['data-rfd-draggable-id', 'data-app-id', 'href'] });
+      attributeFilter: ['data-rfd-draggable-id', 'data-app-id', 'href', 'class', 'style', 'hidden', 'aria-label'] });
     window.addEventListener('popstate', recheckSession);
     window.addEventListener('pageshow', event => { if (event.persisted) recheckSession(); });
     window.addEventListener('focus', recheckSession);
-    window.addEventListener('resize', () => { hideTooltip(); schedule(); });
+    window.addEventListener('resize', () => {
+      hideTooltip();
+      for (const [row, id] of rows) if (ids.has(id)) dirty.add(row);
+      schedule();
+    });
+    document.addEventListener('load', event => {
+      const row = (event.target                  )?.closest?.             (ROWS);
+      if (row && watched.has(row)) { dirty.add(row); schedule(); }
+    }, true);
     window.addEventListener('scroll', hideTooltip, {capture: true, passive: true});
     window.addEventListener('blur', hideTooltip);
     window.addEventListener('keydown', (event) => {
