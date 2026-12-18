@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 const { chromium } = createRequire(import.meta.url)('playwright');
-const script = await readFile(new URL('../.millennium/Dist/webkit.js', import.meta.url), 'utf8');
+const script = await readFile(process.env.FWB_WEBKIT || new URL('../.millennium/Dist/webkit.js', import.meta.url), 'utf8');
 const origin = 'https://store.steampowered.com';
 const other = 76561190000000002n;
 const fixed = n=> Array.from({length:8},(_,i)=>Number((n>>BigInt(i*8))&255n));
