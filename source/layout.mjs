@@ -14,15 +14,15 @@ const html = `<!doctype html><style>
   body{margin:0;background:#101820;color:white}
   article{display:grid;grid-template-columns:32px minmax(72px,24%) minmax(0,1fr) 95px;gap:8px;padding:10px;margin:8px;background:#192a39}
   .rank,.price{align-self:end}.cover{display:block;align-self:start}.cover img{display:block;width:100%;height:auto}
-  .text .title{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font:22px/24px Arial}
+  .text .title{display:block;width:max-content;max-width:100%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font:22px/24px Arial}
   .categories{font:11px/24px Arial}.categories button{font:11px/18px Arial}
   .meta{margin-top:24px;font:11px/14px Arial;white-space:nowrap;overflow:hidden}
   .tags{font:11px/20px Arial}.blocked .categories{margin-bottom:0}.blocked .meta{margin-top:0}
   .blocked .tags{min-height:40px;display:flex;align-items:stretch}.blocked .tags a{display:block;width:150px;background:#233a4f}a{color:inherit}
-</style>${row(101,'Vampire Crawlers: An intentionally long test title with ellipsis')}${row(102,'Frosthaven')}`;
+</style>${row(101,'Enshrouded')}${row(102,'Frosthaven')}`;
 const browser = await chromium.launch({ executablePath:process.env.CHROMIUM_PATH || undefined, headless:true });
 try {
- for (const width of [1300,700,425]) {
+ for (const width of [1225,700,425]) {
   const page=await browser.newPage({viewport:{width,height:650}});
   await page.route('**/*', r=>{
     const url=new URL(r.request().url());
@@ -41,20 +41,24 @@ try {
   const before=await getGeometry();
   await page.addScriptTag({content:script});
   const badge=page.locator('article > [data-fwb-app="101"]');
-  if (width === 425) {
-    await page.waitForTimeout(350);
-    assert.equal(await badge.count(),0,'Badge should not force itself into a narrow details column');
-    assert.deepEqual(await getGeometry(),before);
-    await page.close();
-    continue;
-  }
   await badge.waitFor({timeout:3000});
   assert.deepEqual(await getGeometry(),before,`Layout changed at width ${width}`);
-  const mark=await badge.boundingBox(), title=await page.locator('#game-101 .title').boundingBox();
-  assert.equal(mark.x,title.x,'Badge left-aligns with game title');
-  const boxes=await page.locator('#game-101 :is(.cover,.title,.price,.categories,.meta,.tags)').evaluateAll(els=>els.map(el=>{
-    const r=el.getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height};
-  }));
+  const mark=await badge.boundingBox(), cover=await page.locator('#game-101 .cover').boundingBox();
+  const title=await page.locator('#game-101 .title').boundingBox();
+  assert(title.width < 146,'Reproduces the narrow Steam title link');
+  assert(mark.x>=cover.x+cover.width,'Badge stays to the right of the artwork');
+  assert.equal(await badge.textContent(),width===425?'Family Library':'In Steam Family Library');
+  const boxes=await page.locator('#game-101').evaluate(el=>{
+    const box=r=>({x:r.x,y:r.y,width:r.width,height:r.height});
+    const result=[...el.querySelectorAll('.cover,.title,.price,button,.tags a')].map(n=>box(n.getBoundingClientRect()));
+    const walker=document.createTreeWalker(el,NodeFilter.SHOW_TEXT), range=document.createRange();
+    for (let n=walker.nextNode(); n; n=walker.nextNode()) {
+      if (!n.textContent.trim() || n.parentElement.closest('[data-fwb-app]')) continue;
+      range.selectNodeContents(n);
+      result.push(...[...range.getClientRects()].map(box));
+    }
+    return result;
+  });
   for (const r of boxes) {
     assert(!(mark.x<r.x+r.width && mark.x+mark.width>r.x && mark.y<r.y+r.height && mark.y+mark.height>r.y),
       `Badge overlaps a native element at viewport ${width}`);
@@ -66,7 +70,7 @@ try {
     // Opening a native control in the gap must evict, not cover, the badge.
     const blocker=document.createElement('button');
     blocker.textContent='Edit this note';
-    Object.assign(blocker.style,{position:'absolute',top:'35px',left:'25%',width:'60%',height:'85px'});
+    Object.assign(blocker.style,{position:'absolute',top:'0',left:'25%',right:'0',bottom:'0',width:'75%'});
     el.appendChild(blocker);
   });
   await badge.waitFor({state:'detached',timeout:3000});
@@ -75,5 +79,5 @@ try {
   assert.equal(await page.locator('#game-101 .cover').evaluate(el=>el.style.position),'');
   await page.close();
  }
- console.log('PASS: unchanged Wishlist geometry at 1300, 700 and 425 pixels; no native overlap; cramped layouts, dynamic controls and recycled rows verified.');
+ console.log('PASS: unchanged Wishlist geometry at 1225, 700 and 425 pixels; full or compact badge despite a short title, no overlap, and dynamic controls and recycled rows verified.');
 } finally { await browser.close(); }

@@ -13,7 +13,8 @@ assert.equal(notices[0][1].pluginName, id);
 const origin = 'https://store.steampowered.com';
 let badge;
 const rect=(left,top,width,height)=>({left,top,width,height,right:left+width,bottom:top+height});
-const title = { href:origin+'/app/101/', textContent:'Shared title', querySelector:()=>null, getBoundingClientRect:()=>rect(130,12,245,22) };
+const art = {getBoundingClientRect:()=>rect(45,12,75,85)};
+const title = { href:origin+'/app/101/', querySelector:()=>art };
 const row = { style:{position:''}, getBoundingClientRect:()=>rect(10,10,500,130),
   offsetWidth:500,offsetHeight:130,clientLeft:0,clientTop:0,scrollLeft:0,scrollTop:0,
   appendChild:n=>{badge=n; n.parentElement=row;},getAttribute:()=> 'WishlistItem-101-0',

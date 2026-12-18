@@ -160,7 +160,12 @@ function rowId(row         ) {
 // Place the badge in blank space in the details column. It never participates
 // in Steam's grid/flex layout and is skipped rather than covering native UI.
 const positionedRows = new WeakMap                     ();
-const BADGE_WIDTH = 146, BADGE_HEIGHT = 16, CLEARANCE = 2;
+const BADGE_HEIGHT = 16, CLEARANCE = 3;
+const BADGE_LABELS = [
+  { width: 146, text: 'In Steam Family Library' },
+  { width: 98, text: 'Family Library' },
+  { width: 50, text: 'Family' },
+];
 
 function removeBadge(badge             ) {
   const row = badge.parentElement;
@@ -171,14 +176,18 @@ function removeBadge(badge             ) {
   }
 }
 
-function titleFor(row         , id        )                     {
-  return Array.from(row.querySelectorAll                   ('a[href]')).find(link => {
-    if (!link.textContent?.trim() || link.querySelector('img, picture, video')) return false;
+// Anchor the details region to the actual cover, not the title element:
+// Steam's title link and wrapper can shrink to the length of the game name.
+function artworkFor(row             , id        )                      {
+  for (const link of Array.from(row.querySelectorAll                   ('a[href]'))) {
     try {
       const url = new URL(link.href);
-      return url.origin === ORIGIN && new RegExp('^/app/' + id + '(?:/|$)').test(url.pathname);
-    } catch { return false; }
-  }) || row.querySelector             ('.title');
+      if (url.origin !== ORIGIN || !new RegExp('^/app/' + id + '(?:/|$)').test(url.pathname)) continue;
+      const art = link.querySelector('img, video, picture');
+      if (art) return art;
+    } catch { /* Ignore links without a valid Store URL. */ }
+  }
+  return undefined;
 }
 
 function occupiedRects(row             ) {
@@ -208,33 +217,47 @@ function occupiedRects(row             ) {
   return rects;
 }
 
-function badgeSlot(row             , title             ) {
-  const bounds = row.getBoundingClientRect(), heading = title.getBoundingClientRect();
-  if (!heading.width || !heading.height || !row.offsetWidth || !row.offsetHeight) return null;
+function badgeSlot(row             , artwork         ) {
+  const bounds = row.getBoundingClientRect(), art = artwork.getBoundingClientRect();
+  if (!art.width || !art.height || !row.offsetWidth || !row.offsetHeight) return null;
   const sx = bounds.width / row.offsetWidth, sy = bounds.height / row.offsetHeight;
   if (!sx || !sy) return null;
-  const x = Math.max(heading.left, bounds.left + 6 * sx);
-  const width = BADGE_WIDTH * sx, height = BADGE_HEIGHT * sy;
-  const laneRight = title.parentElement?.getBoundingClientRect().right ?? heading.right;
-  if (x + width > Math.min(Math.max(heading.right, laneRight), bounds.right - 8 * sx)) return null;
-  const minY = Math.ceil(heading.bottom + 3 * sy);
-  const maxY = Math.floor(Math.min(bounds.bottom - height - 6 * sy, heading.bottom + 60 * sy));
-  const preferredY = Math.round(heading.bottom + 27 * sy);
-  const occupied = occupiedRects(row).filter(r => x + width + CLEARANCE > r.left && x - CLEARANCE < r.right);
+  const gap = CLEARANCE * sx, height = BADGE_HEIGHT * sy;
+  const left = art.right + 10 * sx, right = bounds.right - 10 * sx;
+  if (right - left < 50 * sx) return null;
+  const minY = Math.ceil(art.top + Math.min(28 * sy, art.height * .22));
+  const maxY = Math.floor(Math.min(art.bottom - height - 3 * sy, art.top + 85 * sy, bounds.bottom - height - 5 * sy));
+  // The first choice is the categories band. Find free horizontal space in that
+  // band rather than requiring a gap between two vertically adjacent lines.
+  const preferredY = Math.round(art.top + Math.min(36 * sy, art.height * .27));
   const candidates = Array.from({length: Math.max(0, maxY - minY + 1)}, (_, i) => minY + i)
     .sort((a, b) => Math.abs(a - preferredY) - Math.abs(b - preferredY));
-  const y = candidates.find(y => !occupied.some(r => y + height + CLEARANCE > r.top && y - CLEARANCE < r.bottom));
-  if (y === undefined) return null;
-  return {
-    left: (x - bounds.left) / sx - row.clientLeft + row.scrollLeft,
-    top: (y - bounds.top) / sy - row.clientTop + row.scrollTop,
-  };
+  const occupied = occupiedRects(row).filter(r => r.right > left - gap && r.left < right + gap)
+    .sort((a, b) => a.left - b.left);
+  for (const option of BADGE_LABELS) {
+    const width = option.width * sx;
+    for (const y of candidates) {
+      let x = left;
+      for (const rect of occupied) {
+        if (y + height + CLEARANCE * sy <= rect.top || y - CLEARANCE * sy >= rect.bottom) continue;
+        if (x + width + gap <= rect.left) break;
+        if (x - gap < rect.right) x = rect.right + gap;
+      }
+      if (x + width > right) continue;
+      return {
+        left: (x - bounds.left) / sx - row.clientLeft + row.scrollLeft,
+        top: (y - bounds.top) / sy - row.clientTop + row.scrollTop,
+        ...option,
+      };
+    }
+  }
+  return null;
 }
 
 function addBadge(row             , id        ) {
   let badge = row.querySelector             ('[' + MARK + ']');
-  const title = titleFor(row, id);
-  const slot = title && badgeSlot(row, title);
+  const artwork = artworkFor(row, id);
+  const slot = artwork && badgeSlot(row, artwork);
   if (!slot) { if (badge) removeBadge(badge); return; }
 
   if (badge && badge.getAttribute(MARK) !== id) { removeBadge(badge); badge = null; }
@@ -246,10 +269,11 @@ function addBadge(row             , id        ) {
     badge = document.createElement('span');
     badge.setAttribute(MARK, id);
     badge.setAttribute('role', 'note');
-    badge.textContent = 'In Steam Family Library';
+    badge.setAttribute('aria-label', 'In Steam Family Library');
+    badge.title = 'In Steam Family Library';
     Object.assign(badge.style, {
       position: 'absolute', zIndex: '1', display: 'block', boxSizing: 'border-box',
-      width: BADGE_WIDTH + 'px', height: BADGE_HEIGHT + 'px', overflow: 'hidden',
+      height: BADGE_HEIGHT + 'px', overflow: 'hidden',
       textOverflow: 'ellipsis', whiteSpace: 'nowrap', borderRadius: '2px',
       paddingInline: '5px', color: '#a8d5ef', background: '#20374a',
       fontFamily: 'inherit', fontSize: '10px', fontWeight: '600', lineHeight: '16px',
@@ -257,6 +281,8 @@ function addBadge(row             , id        ) {
     });
     row.appendChild(badge);
   }
+  if (badge.textContent !== slot.text) badge.textContent = slot.text;
+  badge.style.width = slot.width + 'px';
   badge.style.left = slot.left + 'px';
   badge.style.top = slot.top + 'px';
 }
