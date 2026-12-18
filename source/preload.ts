@@ -62,15 +62,39 @@ function word(list: Field[], tag: number, wire: number) {
   return typeof v === 'bigint' ? v : undefined;
 }
 
-function viewer(): string | null {
-  const current = (window as SteamWindow).UserConfig;
-  if (current?.logged_in === false) return null;
-  let id = current?.steamid;
-  if (!id) {
-    try { id = JSON.parse(document.getElementById('application_config')?.dataset.userinfo || '{}').steamid; }
-    catch { return null; }
+function accountId(data: { logged_in?: boolean; steamid?: string; accountid?: number } | undefined): string | null {
+  if (!data || data.logged_in === false) return null;
+  if (typeof data.steamid === 'string' && /^[1-9]\d{16}$/.test(data.steamid)) return data.steamid;
+  if (Number.isInteger(data.accountid) && data.accountid! > 0 && data.accountid! <= 0xffffffff) {
+    return String(76561197960265728n + BigInt(data.accountid!));
   }
-  return typeof id === 'string' && /^\d{17}$/.test(id) ? id : null;
+  return null;
+}
+
+function viewerFromDocument(doc: Document): string | null {
+  try {
+    const ssr = doc.getElementById('valve-ssr-data')?.textContent;
+    if (ssr) return accountId(JSON.parse(ssr).UserConfig);
+    const legacy = doc.getElementById('application_config')?.dataset.userinfo;
+    return legacy ? accountId(JSON.parse(legacy)) : null;
+  } catch { return null; }
+}
+function viewer(): string | null {
+  return accountId((window as SteamWindow).UserConfig) || viewerFromDocument(document);
+}
+
+// Millennium's packaged web scripts run in an isolated world. In the current SSR
+// Store the page removes its bootstrap element after reading it. Read a fresh
+// copy of the same signed-in Store page without executing its scripts.
+async function sessionViewer(): Promise<string | null> {
+  const url = new URL('/wishlist/', ORIGIN);
+  const abort = new AbortController();
+  const timer = window.setTimeout(() => abort.abort(), 8000);
+  try {
+    const res = await fetch(url, { credentials: 'same-origin', cache: 'no-store', signal: abort.signal });
+    if (!res.ok || new URL(res.url).origin !== ORIGIN) return null;
+    return viewerFromDocument(new DOMParser().parseFromString(await res.text(), 'text/html'));
+  } finally { clearTimeout(timer); }
 }
 
 async function familyCall(method: 'GetFamilyGroupForUser' | 'GetSharedLibraryApps', body: number[]) {
@@ -81,7 +105,11 @@ async function familyCall(method: 'GetFamilyGroupForUser' | 'GetSharedLibraryApp
   try {
     const res = await fetch(url, { credentials: 'same-origin', redirect: 'error',
       cache: 'no-store', signal: abort.signal });
-    if (!res.ok || res.headers.get('x-eresult') !== '1') throw Error('Steam family request failed');
+    const code = res.headers.get('x-eresult');
+    if (!res.ok || code !== '1') {
+      const status = code && /^\d{1,4}$/.test(code) ? 'Steam result ' + code : 'HTTP ' + res.status;
+      throw Error(method + ' failed (' + status + ')');
+    }
     const buffer = await res.arrayBuffer();
     if (buffer.byteLength > 16 * 1024 * 1024) throw Error('Unexpectedly large response');
     return fields(new Uint8Array(buffer));
@@ -118,13 +146,13 @@ async function readFamily(sid: string) {
   // Include our own copies for subtraction. Excluded/free copies do not get a badge.
   const lang = [...new TextEncoder().encode('english')];
   const response = await familyCall('GetSharedLibraryApps', [
-    9, ...encodeFixed(group), 16, 1, 24, 0, 42, lang.length, ...lang,
+    9, ...encodeFixed(group), 16, 1, 24, 0, 42, lang.length, ...lang, 65, ...encodeFixed(BigInt(sid)),
   ]);
   return familyIds(response, sid);
 }
 
 function rowId(row: Element) {
-  return /^WishlistItem-(\d+)(?:-\d+)?$/.exec(row.getAttribute('data-rfd-draggable-id') || '')?.[1]
+  return /^WishlistItem-(\d+)(?:-\d+)?$/i.exec(row.getAttribute('data-rfd-draggable-id') || '')?.[1]
     ?? (/^\d+$/.test(row.getAttribute('data-app-id') || '') ? row.getAttribute('data-app-id') : null);
 }
 
@@ -132,13 +160,14 @@ function addBadge(row: Element, id: string) {
   const current = row.querySelector<HTMLElement>('[' + MARK + ']');
   if (current?.getAttribute(MARK) === id) return;
   current?.remove();
-  const title = Array.from(row.querySelectorAll<HTMLAnchorElement>('a[href]')).find(a => {
-    if (!a.textContent?.trim()) return false;
+  const matched = Array.from(row.querySelectorAll<HTMLAnchorElement>('a[href]')).filter(a => {
     try {
       const url = new URL(a.href);
       return url.origin === ORIGIN && new RegExp('^/app/' + id + '(?:/|$)').test(url.pathname);
     } catch { return false; }
-  }) || row.querySelector('.title');
+  });
+  const title = matched.find(a => a.textContent?.trim()) || row.querySelector('.title') || matched[0];
+  const host = title?.parentElement || row;
   if (!title) return;
   const badge = document.createElement('span');
   badge.setAttribute(MARK, id);
@@ -146,12 +175,12 @@ function addBadge(row: Element, id: string) {
   badge.textContent = 'In Steam Family Library';
   badge.title = 'A member of your Steam Family shares this game with you.';
   Object.assign(badge.style, {
-    display: 'inline-block', verticalAlign: 'middle', marginInlineStart: '8px',
+    display: 'block', width: 'max-content', maxWidth: '100%', marginBlockStart: '2px',
     borderRadius: '2px', padding: '2px 6px', color: '#fff',
     background: 'linear-gradient(100deg, #167b9e, #254fa2)', font: '600 10px/14px Arial,sans-serif',
     textTransform: 'uppercase', whiteSpace: 'nowrap', pointerEvents: 'none',
   });
-  title.after(badge);
+  host.appendChild(badge);
 }
 
 export default function main() {
@@ -160,20 +189,66 @@ export default function main() {
   w.__fwbRunning = true;
   let sid: string | null = null, ids = new Set<string>(), until = 0, timer = 0;
   let flight: { sid: string } | null = null;
+  let lookedUp: string | null = null, sessionPending = false, sessionRetry = 0;
+  let stage = 'Waiting for Wishlist rows', debug = false;
+  function diagnostics(rows: number, marked: number) {
+    if (!debug && !new URL(location.href).searchParams.has('fwb_debug')) {
+      document.getElementById('fwb-diagnostics')?.remove();
+      return;
+    }
+    let badge = document.getElementById('fwb-diagnostics');
+    if (!badge) {
+      badge = document.createElement('aside');
+      badge.id = 'fwb-diagnostics';
+      Object.assign(badge.style, {
+        position: 'fixed', right: '12px', bottom: '12px', zIndex: '2147483647',
+        padding: '8px', color: '#fff', background: '#152637', font: '12px sans-serif',
+        border: '1px solid #4980b3', pointerEvents: 'none',
+      });
+      document.body?.appendChild(badge);
+    }
+    const message = 'Family Wishlist Badge 0.1.2 | ' + stage +
+      ' | rows: ' + rows + ' | shared titles: ' + ids.size + ' | badges: ' + marked;
+    if (badge.textContent !== message) badge.textContent = message;
+  }
   const isWishlist = () => /^\/wishlist(?:\/(?:profiles|id)\/[^/]+)?\/?$/.test(location.pathname);
   const clearBadges = () => document.querySelectorAll('[' + MARK + ']').forEach(n => n.remove());
   function scan() {
-    const next = isWishlist() ? viewer() : null;
-    if (next !== sid) { sid = next; ids = new Set(); until = 0; flight = null; clearBadges(); }
-    if (!next) return;
+    if (!isWishlist()) {
+      if (sid) clearBadges();
+      sid = null; ids = new Set(); until = 0; flight = null;
+      document.getElementById('fwb-diagnostics')?.remove();
+      return;
+    }
     const rows = document.querySelectorAll(ROWS);
+    const next = viewer() || lookedUp;
+    if (!next && !sessionPending && Date.now() >= sessionRetry) {
+      stage = 'Checking Steam Store session';
+      sessionPending = true;
+      sessionViewer().then(id => {
+        lookedUp = id;
+        stage = id ? 'Store session found' : 'No signed-in Store session found';
+      }, () => { stage = 'Could not read the Store session'; }).finally(() => {
+        sessionPending = false; sessionRetry = Date.now() + 60_000; schedule();
+      });
+    }
+    if (next !== sid) { sid = next; ids = new Set(); until = 0; flight = null; clearBadges(); }
+    if (!next) { diagnostics(rows.length, 0); return; }
+    if (!rows.length) stage = 'Store session found; waiting for Wishlist rows';
     if (rows.length && !flight && Date.now() >= until) {
       const job = { sid: next };
       flight = job;
+      stage = 'Reading Steam Family library';
       readFamily(next).then(found => {
-        if (flight === job) { ids = found; until = Date.now() + TTL; }
-      }, () => {
-        if (flight === job) { ids = new Set(); until = Date.now() + 60_000; }
+        if (flight === job) {
+          ids = found; until = Date.now() + TTL; stage = 'Family data read';
+        }
+      }, error => {
+        if (flight === job) {
+          ids = new Set(); until = Date.now() + 60_000;
+          stage = error instanceof Error && /^(GetFamilyGroupForUser|GetSharedLibraryApps) failed/.test(error.message)
+            ? error.message : 'Could not read family data';
+        }
       }).finally(() => {
         if (flight === job) { flight = null; schedule(); }
       });
@@ -183,6 +258,7 @@ export default function main() {
       if (id && ids.has(id) && !row.matches('.ds_owned')) addBadge(row, id);
       else row.querySelector('[' + MARK + ']')?.remove();
     }
+    diagnostics(rows.length, document.querySelectorAll('[' + MARK + ']').length);
   }
   function schedule() {
     if (timer) return;
@@ -198,6 +274,11 @@ export default function main() {
       attributeFilter: ['data-rfd-draggable-id', 'data-app-id', 'href'] });
     window.addEventListener('popstate', schedule);
     window.addEventListener('focus', schedule);
+    window.addEventListener('keydown', (event) => {
+      if (!event.repeat && isWishlist() && event.ctrlKey && event.altKey && event.code === 'KeyB') {
+        debug = !debug; schedule();
+      }
+    });
     document.addEventListener('visibilitychange', schedule);
     window.setInterval(() => { if (isWishlist() || sid) schedule(); }, 15_000);
     schedule();

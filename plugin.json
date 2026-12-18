@@ -2,6 +2,6 @@
   "name": "local.family-wishlist-badge",
   "common_name": "Family Wishlist Badge",
   "description": "Shows shared Steam Family games directly on the Store Wishlist.",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "useBackend": false
 }

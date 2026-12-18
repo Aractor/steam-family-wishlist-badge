@@ -1,4 +1,4 @@
-# Family Wishlist Badge for Millennium 0.1.1
+# Family Wishlist Badge for Millennium 0.1.2
 
 Shows **In Steam Family Library** beside games shared by family members on the Steam desktop client's **Store → Wishlist**. It does not mark your own copies, excluded titles or unknown ownership. A badge doesn't guarantee a free copy is available right now.
 
@@ -13,7 +13,7 @@ This is a folder-style plugin. No STAR, Node.js, or compilation is needed to ins
 
 ## Verification and limitations
 
-The folder matches [Millennium 3.7.0's loose-file loader](https://github.com/SteamClientHomebrew/Millennium/blob/v3.7.0/src/engine/plugin_manager.cc). The build and fixture tests passed. Installation in the signed-in Windows Steam client has not been tested. This release changes the packaging, not the feature.
+The folder matches [Millennium 3.7.0's loose-file loader](https://github.com/SteamClientHomebrew/Millennium/blob/v3.7.0/src/engine/plugin_manager.cc). The build and fixture tests passed. Installation in the signed-in Windows Steam client has not been tested. If the badge is missing, focus the Wishlist and press **Ctrl+Alt+B** to show the diagnostic panel. It reports whether the Steam session, Wishlist rows, and family data were found, without exposing account IDs. Press the same keys again to hide it.
 
 Uses Steam's existing signed-in Store session and read-only same-origin requests. No API key, credential extraction, telemetry, or third-party calls. Family IDs are kept only in page memory; no account or Wishlist changes are made. The Steam Store's internal interface may change. Big Picture and the Steam Library tab are not supported.
 
