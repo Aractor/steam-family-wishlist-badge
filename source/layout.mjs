@@ -60,7 +60,7 @@ try {
   assert.deepEqual(priceAfter,{...priceBefore,x:priceBefore.x-31},'Only the price slides left to make room');
   assert.equal(mark.x-(priceAfter.x+priceAfter.width),4,'Price-side spacing is unchanged');
   assert.equal(await badge.textContent(),'');
-  assert.equal(await badge.getAttribute('aria-label'),'In Steam Family Library');
+  assert.equal(await badge.getAttribute('aria-label'),'In Steam Family library');
   assert.equal(await badge.getAttribute('role'),'img');
   assert.equal(mark.width,19);
   assert.equal(mark.height,14);
@@ -89,8 +89,25 @@ try {
       `Badge overlaps a native element at viewport ${width}: ${JSON.stringify({mark,r})}`);
   }
   assert.equal(await page.locator('#game-102 [data-fwb-app]').count(),0);
-  assert.equal(await badge.evaluate(el=>getComputedStyle(el).pointerEvents),'none');
+  const tooltip=page.locator('[data-fwb-tooltip]');
+  assert.equal(await tooltip.count(),0);
+  await badge.hover();
+  await tooltip.waitFor({timeout:3000});
+  assert.equal(await tooltip.textContent(),'In Steam Family library');
+  assert.equal(await tooltip.evaluate(el=>getComputedStyle(el).pointerEvents),'none');
+  const tip=await tooltip.boundingBox();
+  assert(tip.x>=0 && tip.x+tip.width<=width && tip.y+tip.height<=mark.y,'Tooltip fits above the icon');
+  assert.deepEqual(await badge.boundingBox(),mark,'Hover does not move the icon');
+  assert.deepEqual(await getGeometry(),before,'Hover does not move native UI');
   if (width === 1225 && process.env.FWB_SCREENSHOT) await page.locator('body').screenshot({path:process.env.FWB_SCREENSHOT});
+  await page.mouse.move(2,2);
+  await tooltip.waitFor({state:'detached'});
+  await badge.hover();
+  await tooltip.waitFor();
+  await page.locator('#game-101 .cart').evaluate(el=>el.addEventListener('click',()=>el.dataset.clicked='yes',{once:true}));
+  await page.locator('#game-101 .cart').click();
+  assert.equal(await page.locator('#game-101 .cart').getAttribute('data-clicked'),'yes');
+  await tooltip.waitFor({state:'detached'});
   await page.locator('#game-101 .cart').evaluate(el=>{
     const a=document.createElement('a');
     a.href='/cart/';
@@ -99,8 +116,11 @@ try {
     el.replaceWith(a);
   });
   assert.equal(await badge.count(),1,'Localized In Cart keeps exactly one icon');
+  await badge.hover();
+  await tooltip.waitFor();
   await page.locator('#game-101').evaluate(el=>el.setAttribute('data-rfd-draggable-id','WishlistItem-103-0'));
   await badge.waitFor({state:'detached'});
+  await tooltip.waitFor({state:'detached'});
   await page.locator('#game-101').evaluate(el=>{
     el.querySelector('.purchase').remove();
     el.setAttribute('data-rfd-draggable-id','WishlistItem-101-0');
@@ -108,5 +128,5 @@ try {
   await page.locator('#game-101 > [data-fwb-app="101"]').waitFor({timeout:3000});
   await page.close();
  }
- console.log('PASS: icon immediately before Cart at 1225, 700 and 425 pixels; only price shifts, no overlap; localized cart, recycled rows and no-cart fallback verified.');
+ console.log('PASS: icon immediately before Cart at 1225, 700 and 425 pixels; only price shifts, no overlap; hover text, dismissal, Cart clicks, localized cart, recycled rows and no-cart fallback verified.');
 } finally { await browser.close(); }

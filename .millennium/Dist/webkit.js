@@ -163,9 +163,44 @@ const positionedRows = new WeakMap                     ();
 const BADGE_WIDTH = 19, BADGE_HEIGHT = 14, CLEARANCE = 3;
 const CART_GAP = 8;
 const ICON = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABsAAAAUCAYAAAB8gkaAAAAB8UlEQVR4Ae3AA6AkWZbG8f937o3IzKdyS2Oubdu2bdu2bdu2bWmMnpZKr54yMyLu+Xa3anqmhztr1S9sYxvb2MY2trGN7UfY/lHb52yPtp9h+wttz21jG9vYxja2sY1tbGMb29jGNrLNC/AGwK/y/D0NeDlglxcNAMHztwC+mxfsocA38aIDIHj+3gq4gRfu7YAbeNEAUHn+HsO/rAMeA9zFFdvAmwPHgF8GbuXZAKg8f9fyojnDFS8N/AGwwbN9CPDNXAFA8Pw9mBfNSa74dmCD5/RNwKO4AoDgeb0e8Ea8aN4LeDjwCJ6/V+UKACrP6xIvunuBDWCH5+8MVwAQPK8/B76eF83HA6/FC/aOXAFA8Px9PHA3L9wPAU8C5rxg57gCANnmBfho4Kt4wV4a+Buu+F3gNXhOa+ARwO0AAMEL9tXAt/H8vQfwNzzbRwLJc/oE4HauACB44e7g+buD5/TXwB/wnH6WZwMgeME+Dvgcnr/vB16LZ/sF4DV4Tr8IvCVXACDbPMAjgI8E3hvY4l/2V8CvAhNwBngfoOM57QNfDHyhbAM8EvhW4LX4t3kc8DXAPcDXAzfznAB+XbbfFPgF/mN8N/CjwHcADRiBBK4Dzlfgc/mP897Ak4AbeE4ApQLXc8Ul/n0MHAdejOcF0P4RQ7+ihTM8jbgAAAAASUVORK5CYII=';
-const BADGE_LABEL = 'In Steam Family Library';
+const BADGE_LABEL = 'In Steam Family library';
+let hoveredBadge                         ;
+let hoverTooltip                         ;
+
+function hideTooltip() {
+  hoverTooltip?.remove();
+  hoverTooltip = undefined;
+  hoveredBadge = undefined;
+}
+
+function showTooltip(event              ) {
+  if (event.pointerType !== 'mouse' || !document.body) return;
+  const badge = event.currentTarget               ;
+  hideTooltip();
+  const tooltip = document.createElement('span');
+  tooltip.setAttribute('role', 'tooltip');
+  tooltip.setAttribute('data-fwb-tooltip', '');
+  tooltip.textContent = BADGE_LABEL;
+  Object.assign(tooltip.style, {
+    position: 'fixed', zIndex: '2147483647', pointerEvents: 'none',
+    padding: '5px 8px', borderRadius: '3px', whiteSpace: 'nowrap',
+    color: '#e9f0f6', background: '#182431', boxShadow: '0 2px 8px #0008',
+    font: '12px/16px Arial, sans-serif',
+  });
+  // Outside the card so Steam's row clipping cannot hide the tooltip.
+  document.body.appendChild(tooltip);
+  const anchor = badge.getBoundingClientRect(), box = tooltip.getBoundingClientRect();
+  const vw = document.documentElement.clientWidth, vh = document.documentElement.clientHeight;
+  const left = anchor.left + (anchor.width - box.width) / 2;
+  const top = anchor.top >= box.height + 12 ? anchor.top - box.height - 6 : anchor.bottom + 6;
+  tooltip.style.left = Math.max(6, Math.min(left, vw - box.width - 6)) + 'px';
+  tooltip.style.top = Math.max(6, Math.min(top, vh - box.height - 6)) + 'px';
+  hoveredBadge = badge;
+  hoverTooltip = tooltip;
+}
 
 function removeBadge(badge             ) {
+  if (hoveredBadge === badge) hideTooltip();
   const row = badge.parentElement;
   badge.remove();
   if (row && positionedRows.has(row) && !row.querySelector('[' + MARK + ']')) {
@@ -291,10 +326,13 @@ function makeBadge(id        , inPurchaseStrip         ) {
   Object.assign(badge.style, {
     display: 'block', width: BADGE_WIDTH + 'px', height: BADGE_HEIGHT + 'px',
     background: 'url("' + ICON + '") center / contain no-repeat',
-    opacity: '0.85', pointerEvents: 'none', userSelect: 'none',
+    opacity: '0.85', pointerEvents: 'auto', userSelect: 'none',
   }, inPurchaseStrip ? {
     flex: '0 0 ' + BADGE_WIDTH + 'px', alignSelf: 'center', marginInlineStart: '4px', marginInlineEnd: CART_GAP + 'px',
   } : { position: 'absolute', zIndex: '1' });
+  badge.addEventListener('pointerenter', showTooltip);
+  badge.addEventListener('pointerleave', hideTooltip);
+  badge.addEventListener('pointerdown', hideTooltip);
   return badge;
 }
 
@@ -416,6 +454,7 @@ function main() {
   }
   function boot() {
     new MutationObserver(records => {
+      if (hoveredBadge && (!hoveredBadge.isConnected || !isWishlist())) hideTooltip();
       if (isWishlist() || sid) {
         if (records.some(record => record.type === 'attributes' || record.type === 'characterData' || [...record.addedNodes, ...record.removedNodes]
           .some(n => n.nodeType === 1 && !(n           ).hasAttribute(MARK)))) schedule();
@@ -424,8 +463,11 @@ function main() {
       attributeFilter: ['data-rfd-draggable-id', 'data-app-id', 'href'] });
     window.addEventListener('popstate', schedule);
     window.addEventListener('focus', schedule);
-    window.addEventListener('resize', schedule);
+    window.addEventListener('resize', () => { hideTooltip(); schedule(); });
+    window.addEventListener('scroll', hideTooltip, {capture: true, passive: true});
+    window.addEventListener('blur', hideTooltip);
     window.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') hideTooltip();
       if (!event.repeat && isWishlist() && event.ctrlKey && event.altKey && event.code === 'KeyB') {
         debug = !debug; schedule();
       }

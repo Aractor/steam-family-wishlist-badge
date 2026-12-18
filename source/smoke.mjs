@@ -20,7 +20,7 @@ const row = { style:{position:''}, getBoundingClientRect:()=>rect(10,10,500,130)
   appendChild:n=>{badge=n; n.parentElement=row;},getAttribute:()=> 'WishlistItem-101-0',
   matches:()=>false, querySelectorAll:s=>s==='a[href]'?[title]:[],querySelector:()=>badge };
 const document = { documentElement:{}, createTreeWalker:()=>({nextNode:()=>null}),createRange:()=>({}), getElementById:()=>null, addEventListener(){}, getElementById:()=>null, querySelectorAll:s=>s.startsWith('[data-rfd')?[row]:[],
-  createElement(){ const attrs = {}; return {style:{}, setAttribute:(k,v)=>{attrs[k]=v;}, getAttribute:k=>attrs[k]}; } };
+  createElement(){ const attrs = {}; return {style:{}, addEventListener(){}, setAttribute:(k,v)=>{attrs[k]=v;}, getAttribute:k=>attrs[k]}; } };
 const own = 76561190000000001n, other = own+1n;
 const win = { UserConfig:{logged_in:true,steamid:String(own)}, addEventListener(){},setTimeout,setInterval(){},getComputedStyle:()=>({position:'static'}) };
 const bytes = n => Array.from({length:8},(_,i)=>Number((n>>BigInt(i*8))&255n));
@@ -36,13 +36,13 @@ const ctx = {window:win,document,NodeFilter:{SHOW_TEXT:4},location:{origin,pathn
 vm.runInNewContext(read('webkit.js'), ctx);
 for(let i=0;i<15&&!badge;i++) await new Promise(r=>setTimeout(r,50));
 assert.equal(calls,2);
-assert.equal(badge?.getAttribute('aria-label'),'In Steam Family Library');
+assert.equal(badge?.getAttribute('aria-label'),'In Steam Family library');
 assert.equal(badge?.getAttribute('role'),'img');
 assert.match(badge?.style.background,/^url\("data:image\/png;base64,iVBOR/);
 assert.equal(badge?.getAttribute('data-fwb-app'),'101');
 assert.equal(badge?.parentElement,row);
 assert.equal(badge?.style.position,'absolute');
-assert.equal(badge?.style.pointerEvents,'none');
+assert.equal(badge?.style.pointerEvents,'auto');
 assert.equal(badge?.style.left,'120px');
 console.log('PASS: packaged desktop entry registers; packaged web entry renders a confirmed shared badge in a simulated Wishlist.');
 
@@ -62,7 +62,7 @@ const isolated = {...ctx, window:{addEventListener(){},setTimeout,setInterval(){
 vm.runInNewContext(read('webkit.js'), isolated);
 for(let i=0;i<15&&!badge;i++) await new Promise(r=>setTimeout(r,50));
 assert.equal(calls,3);
-assert.equal(badge?.getAttribute('aria-label'),'In Steam Family Library');
+assert.equal(badge?.getAttribute('aria-label'),'In Steam Family library');
 assert.equal(badge?.getAttribute('role'),'img');
 assert.match(badge?.style.background,/^url\("data:image\/png;base64,iVBOR/);
 console.log('PASS: isolated WebKit without Steam globals reads same-origin bootstrap and renders badge.');
