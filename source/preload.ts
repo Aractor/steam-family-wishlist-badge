@@ -160,6 +160,7 @@ function rowId(row: Element) {
 // The fallback is skipped rather than covering native UI.
 const positionedRows = new WeakMap<HTMLElement, string>();
 const BADGE_WIDTH = 19, BADGE_HEIGHT = 14, CLEARANCE = 3;
+const CART_GAP = 8;
 const ICON = '__FWB_FAMILY_ICON__';
 const BADGE_LABEL = 'In Steam Family Library';
 
@@ -268,7 +269,7 @@ function standaloneCartSlot(row: HTMLElement) {
     if (!cart.width || !cart.height || !row.offsetWidth || !row.offsetHeight) continue;
     const sx = bounds.width / row.offsetWidth, sy = bounds.height / row.offsetHeight;
     if (!sx || !sy) continue;
-    const right = cart.left - 4 * sx, x = right - BADGE_WIDTH * sx;
+    const right = cart.left - CART_GAP * sx, x = right - BADGE_WIDTH * sx;
     const y = cart.top + (cart.height - BADGE_HEIGHT * sy) / 2;
     const bottom = y + BADGE_HEIGHT * sy;
     if (x < bounds.left || y < bounds.top || bottom > bounds.bottom) continue;
@@ -291,7 +292,7 @@ function makeBadge(id: string, inPurchaseStrip: boolean) {
     background: 'url("' + ICON + '") center / contain no-repeat',
     opacity: '0.85', pointerEvents: 'none', userSelect: 'none',
   }, inPurchaseStrip ? {
-    flex: '0 0 ' + BADGE_WIDTH + 'px', alignSelf: 'center', marginInline: '4px',
+    flex: '0 0 ' + BADGE_WIDTH + 'px', alignSelf: 'center', marginInlineStart: '4px', marginInlineEnd: CART_GAP + 'px',
   } : { position: 'absolute', zIndex: '1' });
   return badge;
 }

@@ -161,6 +161,7 @@ function rowId(row         ) {
 // The fallback is skipped rather than covering native UI.
 const positionedRows = new WeakMap                     ();
 const BADGE_WIDTH = 19, BADGE_HEIGHT = 14, CLEARANCE = 3;
+const CART_GAP = 8;
 const ICON = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABsAAAAUCAYAAAB8gkaAAAAB8UlEQVR4Ae3AA6AkWZbG8f937o3IzKdyS2Oubdu2bdu2bdu2bWmMnpZKr54yMyLu+Xa3anqmhztr1S9sYxvb2MY2trGN7UfY/lHb52yPtp9h+wttz21jG9vYxja2sY1tbGMb29jGNrLNC/AGwK/y/D0NeDlglxcNAMHztwC+mxfsocA38aIDIHj+3gq4gRfu7YAbeNEAUHn+HsO/rAMeA9zFFdvAmwPHgF8GbuXZAKg8f9fyojnDFS8N/AGwwbN9CPDNXAFA8Pw9mBfNSa74dmCD5/RNwKO4AoDgeb0e8Ea8aN4LeDjwCJ6/V+UKACrP6xIvunuBDWCH5+8MVwAQPK8/B76eF83HA6/FC/aOXAFA8Px9PHA3L9wPAU8C5rxg57gCANnmBfho4Kt4wV4a+Buu+F3gNXhOa+ARwO0AAMEL9tXAt/H8vQfwNzzbRwLJc/oE4HauACB44e7g+buD5/TXwB/wnH6WZwMgeME+Dvgcnr/vB16LZ/sF4DV4Tr8IvCVXACDbPMAjgI8E3hvY4l/2V8CvAhNwBngfoOM57QNfDHyhbAM8EvhW4LX4t3kc8DXAPcDXAzfznAB+XbbfFPgF/mN8N/CjwHcADRiBBK4Dzlfgc/mP897Ak4AbeE4ApQLXc8Ul/n0MHAdejOcF0P4RQ7+ihTM8jbgAAAAASUVORK5CYII=';
 const BADGE_LABEL = 'In Steam Family Library';
 
@@ -269,7 +270,7 @@ function standaloneCartSlot(row             ) {
     if (!cart.width || !cart.height || !row.offsetWidth || !row.offsetHeight) continue;
     const sx = bounds.width / row.offsetWidth, sy = bounds.height / row.offsetHeight;
     if (!sx || !sy) continue;
-    const right = cart.left - 4 * sx, x = right - BADGE_WIDTH * sx;
+    const right = cart.left - CART_GAP * sx, x = right - BADGE_WIDTH * sx;
     const y = cart.top + (cart.height - BADGE_HEIGHT * sy) / 2;
     const bottom = y + BADGE_HEIGHT * sy;
     if (x < bounds.left || y < bounds.top || bottom > bounds.bottom) continue;
@@ -292,7 +293,7 @@ function makeBadge(id        , inPurchaseStrip         ) {
     background: 'url("' + ICON + '") center / contain no-repeat',
     opacity: '0.85', pointerEvents: 'none', userSelect: 'none',
   }, inPurchaseStrip ? {
-    flex: '0 0 ' + BADGE_WIDTH + 'px', alignSelf: 'center', marginInline: '4px',
+    flex: '0 0 ' + BADGE_WIDTH + 'px', alignSelf: 'center', marginInlineStart: '4px', marginInlineEnd: CART_GAP + 'px',
   } : { position: 'absolute', zIndex: '1' });
   return badge;
 }

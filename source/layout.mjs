@@ -54,9 +54,11 @@ try {
   const title=await page.locator('#game-101 .title').boundingBox();
   assert(title.width < 146,'Reproduces the narrow Steam title link');
   assert(mark.x>=cover.x+cover.width,'Badge stays to the right of the artwork');
-  assert.equal(cart.x - (mark.x + mark.width),4,'Icon is directly before the cart button');
+  assert.equal(cart.x - (mark.x + mark.width),8,'Icon is directly before the cart button');
   assert.equal(cart.y + cart.height/2,mark.y + mark.height/2,'Icon is centered with the button');
-  assert.deepEqual(await price.boundingBox(),{...priceBefore,x:priceBefore.x-27},'Only the price slides left to make room');
+  const priceAfter=await price.boundingBox();
+  assert.deepEqual(priceAfter,{...priceBefore,x:priceBefore.x-31},'Only the price slides left to make room');
+  assert.equal(mark.x-(priceAfter.x+priceAfter.width),4,'Price-side spacing is unchanged');
   assert.equal(await badge.textContent(),'');
   assert.equal(await badge.getAttribute('aria-label'),'In Steam Family Library');
   assert.equal(await badge.getAttribute('role'),'img');
