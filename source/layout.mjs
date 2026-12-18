@@ -8,13 +8,17 @@ const other = 76561190000000002n;
 const fixed = n=> Array.from({length:8},(_,i)=>Number((n>>BigInt(i*8))&255n));
 const row = (id, name) => `<article id="game-${id}" data-rfd-draggable-id="WishlistItem-${id}-0">
   <span class="rank">271</span><a class="cover" href="/app/${id}/"><img alt="" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 288 135'%3E%3Crect width='288' height='135' fill='%23395467'/%3E%3C/svg%3E"></a>
-  <div class="text"><a class="title" href="/app/${id}/">${name}</a><p>MY CATEGORIES: +</p></div>
+  <div class="text"><a class="title" href="/app/${id}/">${name}</a><div class="categories">MY CATEGORIES: <button>+</button></div><div class="meta">RELEASE DATE: OCT 15, 2026 &nbsp; ENGLISH REVIEWS: VERY POSITIVE</div><div class="tags">USER TAGS: <a href="/search/">Open World</a></div></div>
   <button class="price">Add to Cart</button></article>`;
 const html = `<!doctype html><style>
   body{margin:0;background:#101820;color:white}
   article{display:grid;grid-template-columns:32px minmax(72px,24%) minmax(0,1fr) 95px;gap:8px;padding:10px;margin:8px;background:#192a39}
   .rank,.price{align-self:end}.cover{display:block;align-self:start}.cover img{display:block;width:100%;height:auto}
-  .text .title{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}a{color:inherit}
+  .text .title{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font:22px/24px Arial}
+  .categories{font:11px/24px Arial}.categories button{font:11px/18px Arial}
+  .meta{margin-top:24px;font:11px/14px Arial;white-space:nowrap;overflow:hidden}
+  .tags{font:11px/20px Arial}.blocked .categories{margin-bottom:0}.blocked .meta{margin-top:0}
+  .blocked .tags{min-height:40px;display:flex;align-items:stretch}.blocked .tags a{display:block;width:150px;background:#233a4f}a{color:inherit}
 </style>${row(101,'Vampire Crawlers: An intentionally long test title with ellipsis')}${row(102,'Frosthaven')}`;
 const browser = await chromium.launch({ executablePath:process.env.CHROMIUM_PATH || undefined, headless:true });
 try {
@@ -31,23 +35,45 @@ try {
   });
   await page.goto(origin+'/wishlist/');
   await page.evaluate(()=>window.UserConfig={logged_in:true,steamid:'76561190000000001'});
-  const getGeometry=()=>page.locator('article,.rank,.cover,.title,.price').evaluateAll(nodes=>nodes.map(n=>{
+  const getGeometry=()=>page.locator('article,.rank,.cover,.title,.price,.categories,.meta,.tags').evaluateAll(nodes=>nodes.map(n=>{
     const r=n.getBoundingClientRect();return [r.x,r.y,r.width,r.height];
   }));
   const before=await getGeometry();
   await page.addScriptTag({content:script});
-  const badge=page.locator('.cover > [data-fwb-app="101"]');
-  await badge.waitFor();
+  const badge=page.locator('article > [data-fwb-app="101"]');
+  if (width === 425) {
+    await page.waitForTimeout(350);
+    assert.equal(await badge.count(),0,'Badge should not force itself into a narrow details column');
+    assert.deepEqual(await getGeometry(),before);
+    await page.close();
+    continue;
+  }
+  await badge.waitFor({timeout:3000});
   assert.deepEqual(await getGeometry(),before,`Layout changed at width ${width}`);
-  const coverBox=await page.locator('#game-101 .cover').boundingBox(), mark=await badge.boundingBox();
-  assert(mark.x>=coverBox.x && mark.x+mark.width<=coverBox.x+coverBox.width);
-  assert(mark.y>=coverBox.y && mark.y+mark.height<=coverBox.y+coverBox.height);
+  const mark=await badge.boundingBox(), title=await page.locator('#game-101 .title').boundingBox();
+  assert.equal(mark.x,title.x,'Badge left-aligns with game title');
+  const boxes=await page.locator('#game-101 :is(.cover,.title,.price,.categories,.meta,.tags)').evaluateAll(els=>els.map(el=>{
+    const r=el.getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height};
+  }));
+  for (const r of boxes) {
+    assert(!(mark.x<r.x+r.width && mark.x+mark.width>r.x && mark.y<r.y+r.height && mark.y+mark.height>r.y),
+      `Badge overlaps a native element at viewport ${width}`);
+  }
   assert.equal(await page.locator('#game-102 [data-fwb-app]').count(),0);
   assert.equal(await badge.evaluate(el=>getComputedStyle(el).pointerEvents),'none');
+  await page.locator('#game-101').evaluate(el=>{
+    el.classList.add('blocked');
+    // Opening a native control in the gap must evict, not cover, the badge.
+    const blocker=document.createElement('button');
+    blocker.textContent='Edit this note';
+    Object.assign(blocker.style,{position:'absolute',top:'35px',left:'25%',width:'60%',height:'85px'});
+    el.appendChild(blocker);
+  });
+  await badge.waitFor({state:'detached',timeout:3000});
   await page.locator('#game-101').evaluate(el=>el.setAttribute('data-rfd-draggable-id','WishlistItem-103-0'));
   await badge.waitFor({state:'detached'});
   assert.equal(await page.locator('#game-101 .cover').evaluate(el=>el.style.position),'');
   await page.close();
  }
- console.log('PASS: unchanged Wishlist geometry at 1300, 700 and 425 pixels; overlay within artwork; pointer events and recycled rows verified.');
+ console.log('PASS: unchanged Wishlist geometry at 1300, 700 and 425 pixels; no native overlap; cramped layouts, dynamic controls and recycled rows verified.');
 } finally { await browser.close(); }

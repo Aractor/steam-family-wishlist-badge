@@ -156,57 +156,108 @@ function rowId(row: Element) {
     ?? (/^\d+$/.test(row.getAttribute('data-app-id') || '') ? row.getAttribute('data-app-id') : null);
 }
 
-// An absolutely positioned child of the cover link does not become a wishlist
-// grid/flex item. Never append a badge directly to the row or its title wrapper.
-const positionedCovers = new WeakMap<HTMLElement, string>();
+// Place the badge in blank space in the details column. It never participates
+// in Steam's grid/flex layout and is skipped rather than covering native UI.
+const positionedRows = new WeakMap<HTMLElement, string>();
+const BADGE_WIDTH = 146, BADGE_HEIGHT = 16, CLEARANCE = 2;
 
 function removeBadge(badge: HTMLElement) {
-  const cover = badge.parentElement;
+  const row = badge.parentElement;
   badge.remove();
-  if (cover && positionedCovers.has(cover) && !cover.querySelector('[' + MARK + ']')) {
-    if (cover.style.position === 'relative') cover.style.position = positionedCovers.get(cover)!;
-    positionedCovers.delete(cover);
+  if (row && positionedRows.has(row) && !row.querySelector('[' + MARK + ']')) {
+    if (row.style.position === 'relative') row.style.position = positionedRows.get(row)!;
+    positionedRows.delete(row);
   }
 }
 
-function coverFor(row: Element, id: string): HTMLAnchorElement | undefined {
+function titleFor(row: Element, id: string): HTMLElement | null {
   return Array.from(row.querySelectorAll<HTMLAnchorElement>('a[href]')).find(link => {
-    if (!link.querySelector('img, picture, video')) return false;
+    if (!link.textContent?.trim() || link.querySelector('img, picture, video')) return false;
     try {
       const url = new URL(link.href);
       return url.origin === ORIGIN && new RegExp('^/app/' + id + '(?:/|$)').test(url.pathname);
     } catch { return false; }
-  });
+  }) || row.querySelector<HTMLElement>('.title');
 }
 
-function addBadge(row: Element, id: string) {
-  const current = row.querySelector<HTMLElement>('[' + MARK + ']');
-  const cover = coverFor(row, id);
-  if (current && current.parentElement === cover && current.getAttribute(MARK) === id) return;
-  if (current) removeBadge(current);
-  if (!cover) return;
-
-  const nativePosition = window.getComputedStyle(cover).position;
-  if (!nativePosition || nativePosition === 'static') {
-    positionedCovers.set(cover, cover.style.position);
-    cover.style.position = 'relative';
+function occupiedRects(row: HTMLElement) {
+  const rects: DOMRect[] = [];
+  const add = (list: DOMRectList) => {
+    for (const r of Array.from(list)) if (r.width > 0 && r.height > 0) rects.push(r);
+  };
+  // Include media and entire control boxes, not just their text.
+  for (const el of Array.from(row.querySelectorAll(
+    'img,picture,video,svg,canvas,a,button,input,select,textarea,[role=button],[role=link],[role=combobox],[role=checkbox]'
+  ))) {
+    if (!el.closest('[' + MARK + ']') && window.getComputedStyle(el).visibility !== 'hidden') add(el.getClientRects());
   }
+  // Rendered glyph bounds avoid treating the empty area of a full-width
+  // metadata wrapper as occupied. Also protect blocks such as sale indicators.
+  const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+  const range = document.createRange();
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const parent = node.parentElement;
+    if (!node.textContent?.trim() || !parent || parent.closest('[' + MARK + ']')) continue;
+    const style = window.getComputedStyle(parent);
+    if (style.visibility === 'hidden') continue;
+    range.selectNodeContents(node);
+    add(range.getClientRects());
+    if (!parent.childElementCount && style.backgroundColor !== 'rgba(0, 0, 0, 0)') add(parent.getClientRects());
+  }
+  return rects;
+}
 
-  const badge = document.createElement('span');
-  badge.setAttribute(MARK, id);
-  badge.setAttribute('role', 'note');
-  badge.setAttribute('aria-label', 'In Steam Family Library');
-  badge.textContent = 'In Steam Family Library';
-  Object.assign(badge.style, {
-    position: 'absolute', insetInlineStart: '6px', insetBlockEnd: '6px',
-    zIndex: '1', display: 'block', boxSizing: 'border-box', maxWidth: 'calc(100% - 12px)',
-    overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
-    borderRadius: '2px', border: '1px solid rgba(102, 192, 244, .32)',
-    padding: '2px 5px', color: '#b9ddf5', background: 'rgba(20, 38, 55, .94)',
-    fontFamily: 'inherit', fontSize: '10px', fontWeight: '600', lineHeight: '12px',
-    letterSpacing: '.035em', textTransform: 'uppercase', pointerEvents: 'none', userSelect: 'none',
-  });
-  cover.appendChild(badge);
+function badgeSlot(row: HTMLElement, title: HTMLElement) {
+  const bounds = row.getBoundingClientRect(), heading = title.getBoundingClientRect();
+  if (!heading.width || !heading.height || !row.offsetWidth || !row.offsetHeight) return null;
+  const sx = bounds.width / row.offsetWidth, sy = bounds.height / row.offsetHeight;
+  if (!sx || !sy) return null;
+  const x = Math.max(heading.left, bounds.left + 6 * sx);
+  const width = BADGE_WIDTH * sx, height = BADGE_HEIGHT * sy;
+  const laneRight = title.parentElement?.getBoundingClientRect().right ?? heading.right;
+  if (x + width > Math.min(Math.max(heading.right, laneRight), bounds.right - 8 * sx)) return null;
+  const minY = Math.ceil(heading.bottom + 3 * sy);
+  const maxY = Math.floor(Math.min(bounds.bottom - height - 6 * sy, heading.bottom + 60 * sy));
+  const preferredY = Math.round(heading.bottom + 27 * sy);
+  const occupied = occupiedRects(row).filter(r => x + width + CLEARANCE > r.left && x - CLEARANCE < r.right);
+  const candidates = Array.from({length: Math.max(0, maxY - minY + 1)}, (_, i) => minY + i)
+    .sort((a, b) => Math.abs(a - preferredY) - Math.abs(b - preferredY));
+  const y = candidates.find(y => !occupied.some(r => y + height + CLEARANCE > r.top && y - CLEARANCE < r.bottom));
+  if (y === undefined) return null;
+  return {
+    left: (x - bounds.left) / sx - row.clientLeft + row.scrollLeft,
+    top: (y - bounds.top) / sy - row.clientTop + row.scrollTop,
+  };
+}
+
+function addBadge(row: HTMLElement, id: string) {
+  let badge = row.querySelector<HTMLElement>('[' + MARK + ']');
+  const title = titleFor(row, id);
+  const slot = title && badgeSlot(row, title);
+  if (!slot) { if (badge) removeBadge(badge); return; }
+
+  if (badge && badge.getAttribute(MARK) !== id) { removeBadge(badge); badge = null; }
+  if (!badge) {
+    if (window.getComputedStyle(row).position === 'static') {
+      positionedRows.set(row, row.style.position);
+      row.style.position = 'relative';
+    }
+    badge = document.createElement('span');
+    badge.setAttribute(MARK, id);
+    badge.setAttribute('role', 'note');
+    badge.textContent = 'In Steam Family Library';
+    Object.assign(badge.style, {
+      position: 'absolute', zIndex: '1', display: 'block', boxSizing: 'border-box',
+      width: BADGE_WIDTH + 'px', height: BADGE_HEIGHT + 'px', overflow: 'hidden',
+      textOverflow: 'ellipsis', whiteSpace: 'nowrap', borderRadius: '2px',
+      paddingInline: '5px', color: '#a8d5ef', background: '#20374a',
+      fontFamily: 'inherit', fontSize: '10px', fontWeight: '600', lineHeight: '16px',
+      textTransform: 'uppercase', pointerEvents: 'none', userSelect: 'none',
+    });
+    row.appendChild(badge);
+  }
+  badge.style.left = slot.left + 'px';
+  badge.style.top = slot.top + 'px';
 }
 
 export default function main() {
@@ -246,7 +297,7 @@ export default function main() {
       document.getElementById('fwb-diagnostics')?.remove();
       return;
     }
-    const rows = document.querySelectorAll(ROWS);
+    const rows = document.querySelectorAll<HTMLElement>(ROWS);
     const next = viewer() || lookedUp;
     if (!next && !sessionPending && Date.now() >= sessionRetry) {
       stage = 'Checking Steam Store session';
@@ -303,6 +354,7 @@ export default function main() {
       attributeFilter: ['data-rfd-draggable-id', 'data-app-id', 'href'] });
     window.addEventListener('popstate', schedule);
     window.addEventListener('focus', schedule);
+    window.addEventListener('resize', schedule);
     window.addEventListener('keydown', (event) => {
       if (!event.repeat && isWishlist() && event.ctrlKey && event.altKey && event.code === 'KeyB') {
         debug = !debug; schedule();
