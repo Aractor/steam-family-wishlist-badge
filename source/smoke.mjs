@@ -12,12 +12,16 @@ assert.equal(notices[0][1].pluginName, id);
 
 const origin = 'https://store.steampowered.com';
 let badge;
-const title = { href:origin+'/app/101/', textContent:'Shared title', after:n=>{badge=n;} };
-const row = { appendChild:n=>{badge=n;}, getAttribute:()=> 'WishlistItem-101-0', matches:()=>false, querySelectorAll:()=>[title], querySelector:()=>badge };
+const title = { href:origin+'/app/101/', textContent:'Shared title', querySelector:()=>null };
+const wrongCover = { href:origin+'/app/999/', querySelector:()=>({}), appendChild:()=>assert.fail('Wrong app cover') };
+const cover = { href:origin+'/app/101/', style:{position:''}, querySelector:()=>({}),
+  appendChild:n=>{badge=n; n.parentElement=cover;} };
+const row = { appendChild:()=>assert.fail('Badge must not be a row child'), getAttribute:()=> 'WishlistItem-101-0',
+  matches:()=>false, querySelectorAll:()=>[title,wrongCover,cover], querySelector:()=>badge };
 const document = { documentElement:{}, getElementById:()=>null, addEventListener(){}, getElementById:()=>null, querySelectorAll:s=>s.startsWith('[data-rfd')?[row]:[],
   createElement(){ const attrs = {}; return {style:{}, setAttribute:(k,v)=>{attrs[k]=v;}, getAttribute:k=>attrs[k]}; } };
 const own = 76561190000000001n, other = own+1n;
-const win = { UserConfig:{logged_in:true,steamid:String(own)}, addEventListener(){},setTimeout,setInterval(){} };
+const win = { UserConfig:{logged_in:true,steamid:String(own)}, addEventListener(){},setTimeout,setInterval(){},getComputedStyle:()=>({position:'static'}) };
 const bytes = n => Array.from({length:8},(_,i)=>Number((n>>BigInt(i*8))&255n));
 let calls = 0;
 const ctx = {window:win,document,location:{origin,pathname:'/wishlist/',href:origin+'/wishlist/'},URL,TextEncoder,
@@ -33,11 +37,14 @@ for(let i=0;i<15&&!badge;i++) await new Promise(r=>setTimeout(r,50));
 assert.equal(calls,2);
 assert.equal(badge?.textContent,'In Steam Family Library');
 assert.equal(badge?.getAttribute('data-fwb-app'),'101');
+assert.equal(badge?.parentElement,cover);
+assert.equal(badge?.style.position,'absolute');
+assert.equal(badge?.style.pointerEvents,'none');
 console.log('PASS: packaged desktop entry registers; packaged web entry renders a confirmed shared badge in a simulated Wishlist.');
 
 badge = undefined;
 calls = 0;
-const isolated = {...ctx, window:{addEventListener(){},setTimeout,setInterval(){}},
+const isolated = {...ctx, window:{addEventListener(){},setTimeout,setInterval(){},getComputedStyle:()=>({position:'static'})},
   DOMParser: class { parseFromString() { return {
     getElementById:id=>id==='valve-ssr-data'?{textContent:JSON.stringify({UserConfig:{steamid:String(own),logged_in:true}})}:null,
   }; }},

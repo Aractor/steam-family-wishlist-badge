@@ -156,31 +156,57 @@ function rowId(row: Element) {
     ?? (/^\d+$/.test(row.getAttribute('data-app-id') || '') ? row.getAttribute('data-app-id') : null);
 }
 
-function addBadge(row: Element, id: string) {
-  const current = row.querySelector<HTMLElement>('[' + MARK + ']');
-  if (current?.getAttribute(MARK) === id) return;
-  current?.remove();
-  const matched = Array.from(row.querySelectorAll<HTMLAnchorElement>('a[href]')).filter(a => {
+// An absolutely positioned child of the cover link does not become a wishlist
+// grid/flex item. Never append a badge directly to the row or its title wrapper.
+const positionedCovers = new WeakMap<HTMLElement, string>();
+
+function removeBadge(badge: HTMLElement) {
+  const cover = badge.parentElement;
+  badge.remove();
+  if (cover && positionedCovers.has(cover) && !cover.querySelector('[' + MARK + ']')) {
+    if (cover.style.position === 'relative') cover.style.position = positionedCovers.get(cover)!;
+    positionedCovers.delete(cover);
+  }
+}
+
+function coverFor(row: Element, id: string): HTMLAnchorElement | undefined {
+  return Array.from(row.querySelectorAll<HTMLAnchorElement>('a[href]')).find(link => {
+    if (!link.querySelector('img, picture, video')) return false;
     try {
-      const url = new URL(a.href);
+      const url = new URL(link.href);
       return url.origin === ORIGIN && new RegExp('^/app/' + id + '(?:/|$)').test(url.pathname);
     } catch { return false; }
   });
-  const title = matched.find(a => a.textContent?.trim()) || row.querySelector('.title') || matched[0];
-  const host = title?.parentElement || row;
-  if (!title) return;
+}
+
+function addBadge(row: Element, id: string) {
+  const current = row.querySelector<HTMLElement>('[' + MARK + ']');
+  const cover = coverFor(row, id);
+  if (current && current.parentElement === cover && current.getAttribute(MARK) === id) return;
+  if (current) removeBadge(current);
+  if (!cover) return;
+
+  const nativePosition = window.getComputedStyle(cover).position;
+  if (!nativePosition || nativePosition === 'static') {
+    positionedCovers.set(cover, cover.style.position);
+    cover.style.position = 'relative';
+  }
+
   const badge = document.createElement('span');
   badge.setAttribute(MARK, id);
   badge.setAttribute('role', 'note');
+  badge.setAttribute('aria-label', 'In Steam Family Library');
   badge.textContent = 'In Steam Family Library';
-  badge.title = 'A member of your Steam Family shares this game with you.';
   Object.assign(badge.style, {
-    display: 'block', width: 'max-content', maxWidth: '100%', marginBlockStart: '2px',
-    borderRadius: '2px', padding: '2px 6px', color: '#fff',
-    background: 'linear-gradient(100deg, #167b9e, #254fa2)', font: '600 10px/14px Arial,sans-serif',
-    textTransform: 'uppercase', whiteSpace: 'nowrap', pointerEvents: 'none',
+    position: 'absolute', insetInlineStart: '6px', insetBlockEnd: '6px',
+    zIndex: '1', display: 'block', boxSizing: 'border-box', maxWidth: 'calc(100% - 12px)',
+    overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+    borderRadius: '2px', border: '1px solid rgba(102, 192, 244, .32)',
+    padding: '2px 5px', color: '#b9ddf5', background: 'rgba(20, 38, 55, .94)',
+    fontFamily: 'inherit', fontSize: '10px', fontWeight: '600', lineHeight: '12px',
+    letterSpacing: '.035em', textTransform: 'uppercase', pointerEvents: 'none', userSelect: 'none',
   });
-  host.appendChild(badge);
+  cover.appendChild(badge);
 }
 
 export default function main() {
@@ -212,7 +238,7 @@ export default function main() {
     if (badge.textContent !== message) badge.textContent = message;
   }
   const isWishlist = () => /^\/wishlist(?:\/(?:profiles|id)\/[^/]+)?\/?$/.test(location.pathname);
-  const clearBadges = () => document.querySelectorAll('[' + MARK + ']').forEach(n => n.remove());
+  const clearBadges = () => document.querySelectorAll<HTMLElement>('[' + MARK + ']').forEach(removeBadge);
   function scan() {
     if (!isWishlist()) {
       if (sid) clearBadges();
@@ -256,7 +282,10 @@ export default function main() {
     for (const row of rows) {
       const id = rowId(row);
       if (id && ids.has(id) && !row.matches('.ds_owned')) addBadge(row, id);
-      else row.querySelector('[' + MARK + ']')?.remove();
+      else {
+        const badge = row.querySelector<HTMLElement>('[' + MARK + ']');
+        if (badge) removeBadge(badge);
+      }
     }
     diagnostics(rows.length, document.querySelectorAll('[' + MARK + ']').length);
   }
